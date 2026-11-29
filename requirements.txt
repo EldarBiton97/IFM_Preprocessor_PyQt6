@@ -1,0 +1,6 @@
+# Dependencies for the modular Timepix3 preprocessor and PyQt6 application.
+numpy
+numba
+PyQt6
+matplotlib
+h5py

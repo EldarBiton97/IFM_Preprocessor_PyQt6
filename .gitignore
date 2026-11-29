@@ -1,0 +1,6 @@
+# Python-generated files
+__pycache__/
+*.pyc
+
+# PyCharm project settings
+.idea/
