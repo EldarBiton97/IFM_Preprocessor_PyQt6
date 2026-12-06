@@ -13,7 +13,7 @@ Two different energies must not be confused:
 
 The calibration model encoded by the original inversion is
 
-    ToT(E) = a*E + b + c/(E - t)
+    ToT(E) = a*E + b - c/(E - t)
 
 Each physical pixel has its own ``a``, ``b``, ``c``, and ``t`` values, stored
 under ``caliba``, ``calibb``, ``calibc``, and ``calibt`` in the detector XML.
@@ -93,7 +93,7 @@ def map_matrix_idx(matrix_idx):
 def calculate_energy_safe(tot, calibration_a, calibration_b, calibration_c, calibration_t):
     """Invert one pixel's ToT calibration curve and select its physical root.
 
-    Multiplying ``ToT = a*E + b + c/(E-t)`` by ``(E-t)`` gives a quadratic
+    Multiplying ``ToT = a*E + b - c/(E-t)`` by ``(E-t)`` gives a quadratic
     in energy. This function uses the original discriminant and root-selection
     rules. Unusable calibration or ToT values return ``np.nan``.
 
@@ -134,6 +134,57 @@ def calculate_energy_safe(tot, calibration_a, calibration_b, calibration_c, cali
     return best
 
 
+# Independent, read-only observation of the original quadratic.  Keeping this
+# separate leaves calculate_energy_safe and its root-selection policy untouched.
+@njit(cache=True, inline="always")
+def _observe_calibration_roots(tot, a, b, c, t):
+    """Return boolean flags for one attempted inversion (not for a photon).
+
+    Zero/negative a and nonfinite coefficients are coefficient flags. Root
+    flags are evaluated only for finite coefficients, a != 0, and finite
+    nonnegative discriminant. The acceptance test matches the original solver.
+    A repeated root can occupy both root slots; distinct ambiguity is separate.
+    No diagnostic flag changes the energy returned by the original solver.
+    """
+    zero_a = a == 0.0
+    negative_a = a < 0.0
+    nonfinite_coeff = not (np.isfinite(a) and np.isfinite(b)
+                           and np.isfinite(c) and np.isfinite(t))
+    if zero_a or nonfinite_coeff:
+        return (zero_a, negative_a, nonfinite_coeff, False, False,
+                False, False, False, False, False, False, False)
+    # Match the solver's expression and operation order exactly.
+    B = b - a * t - tot
+    C = tot * t - b * t - c
+    discriminant = B * B - 4.0 * a * C
+    if not np.isfinite(discriminant):
+        return (zero_a, negative_a, nonfinite_coeff, True, False,
+                False, False, False, False, False, False, False)
+    if discriminant < 0.0:
+        return (zero_a, negative_a, nonfinite_coeff, False, True,
+                False, False, False, False, False, False, False)
+    root = np.sqrt(discriminant)
+    E1 = (-B + root) / (2.0 * a)
+    E2 = (-B - root) / (2.0 * a)
+    minimum = max(0.0, t)
+    finite1, finite2 = np.isfinite(E1), np.isfinite(E2)
+    positive1, positive2 = finite1 and E1 > 0.0, finite2 and E2 > 0.0
+    admissible1, admissible2 = finite1 and E1 > minimum, finite2 and E2 > minimum
+    both_admissible = admissible1 and admissible2
+    return (zero_a, negative_a, nonfinite_coeff, False, False, True,
+            not (finite1 and finite2), positive1 and positive2,
+            both_admissible, both_admissible and E1 != E2,
+            not (admissible1 or admissible2), discriminant == 0.0)
+
+
+ROOT_COUNT_KEYS = (
+    "zero_a", "negative_a", "nonfinite_coefficients", "nonfinite_discriminant",
+    "negative_discriminant", "root_pairs_evaluated", "nonfinite_roots",
+    "both_roots_positive", "both_roots_admissible", "both_distinct_roots_admissible",
+    "neither_root_admissible", "zero_discriminant",
+)
+
+
 @njit(cache=True, parallel=True)
 def _calibrate_pixels(
     tot_array,
@@ -143,6 +194,7 @@ def _calibrate_pixels(
     calibration_c,
     calibration_t,
     fallback_threshold_keV,
+    nominal_threshold_keV=0.0,
 ):
     """Calibrate all recorded pixel hits independently, in parallel.
 
@@ -161,14 +213,21 @@ def _calibrate_pixels(
 
     Outputs
     -------
-    (x, y, pixel_energy, chip_id, valid_geometry, valid_energy)
+    (x, y, pixel_energy, chip_id, valid_geometry, valid_energy, audit_counts)
+
+    nominal_threshold_keV is independent of fallback; a nonpositive value
+    disables below-threshold comparison. Audit counts are scalar parallel
+    reductions: skipped geometry, skipped ToT, attempted, successful,
+    failed, fallback assignments, successful below-threshold hits, and
+    independent quadratic-root diagnostics (ROOT_COUNT_KEYS).
 
     All returned arrays have one element per input hit. ``valid_geometry``
     indicates an accepted pixel with positive ToT; ``valid_energy`` indicates
     a calibrated or threshold-assigned energy. ``np.nan`` denotes invalid
     energy. Charge-sharing reconstruction uses these arrays unchanged.
 
-    The implementation below is copied from the original parallel kernel.
+    The original calibration and fallback branches are preserved. Diagnostic
+    counters are parallel scalar reductions, not shared mutable arrays.
     """
     event_count = len(tot_array)
     x_all = np.empty(event_count, dtype=np.float64)
@@ -178,6 +237,10 @@ def _calibrate_pixels(
     valid_geometry = np.zeros(event_count, dtype=np.bool_)
     valid_energy = np.zeros(event_count, dtype=np.bool_)
 
+    skipped_geometry = skipped_tot = attempted = successful = failed = fallback = below = 0
+    zero_a = negative_a = nonfinite_coeff = nonfinite_disc = negative_disc = 0
+    root_pairs = nonfinite_roots = both_positive = both_admissible = 0
+    both_distinct = neither_admissible = zero_disc = 0
     for event_index in prange(event_count):
         matrix_idx = matrix_idx_array[event_index]
         tot = tot_array[event_index]
@@ -186,8 +249,13 @@ def _calibrate_pixels(
         y_all[event_index] = y
         chip_all[event_index] = chip_id
         energy_all[event_index] = np.nan
-        if not geometry_ok or tot <= 0.0:
+        if not geometry_ok:
+            skipped_geometry += 1
             continue
+        if tot <= 0.0:
+            skipped_tot += 1
+            continue
+        attempted += 1
         valid_geometry[event_index] = True
         energy = calculate_energy_safe(
             tot,
@@ -196,16 +264,74 @@ def _calibrate_pixels(
             calibration_c[matrix_idx],
             calibration_t[matrix_idx],
         )
+        # Read-only audit, independent of the fallback and original root choice.
+        flags = _observe_calibration_roots(
+            tot, calibration_a[matrix_idx], calibration_b[matrix_idx],
+            calibration_c[matrix_idx], calibration_t[matrix_idx])
+        zero_a += int(flags[0])
+        negative_a += int(flags[1])
+        nonfinite_coeff += int(flags[2])
+        nonfinite_disc += int(flags[3])
+        negative_disc += int(flags[4])
+        root_pairs += int(flags[5])
+        nonfinite_roots += int(flags[6])
+        both_positive += int(flags[7])
+        both_admissible += int(flags[8])
+        both_distinct += int(flags[9])
+        neither_admissible += int(flags[10])
+        zero_disc += int(flags[11])
         if not np.isnan(energy):
+            successful += 1
+            if nominal_threshold_keV > 0.0 and energy < nominal_threshold_keV:
+                below += 1
             energy_all[event_index] = energy
             valid_energy[event_index] = True
-        elif (
-            fallback_threshold_keV > 0.0
-            and calibration_a[matrix_idx] != 0.0
-            and tot <= 15.0
-        ):
-            # Low-ToT skirt pixel near comparator turn-on where hyperbola inversion
-            # has negative discriminant: assign hardware comparator threshold energy.
-            energy_all[event_index] = fallback_threshold_keV
-            valid_energy[event_index] = True
-    return x_all, y_all, energy_all, chip_all, valid_geometry, valid_energy
+        else:
+            failed += 1
+            if (
+                fallback_threshold_keV > 0.0
+                and calibration_a[matrix_idx] != 0.0
+                and tot <= 15.0
+            ):
+                # Original fallback condition, counted only when actually executed.
+                fallback += 1
+                energy_all[event_index] = fallback_threshold_keV
+                valid_energy[event_index] = True
+    audit_counts = (skipped_geometry, skipped_tot, attempted, successful, failed, fallback, below,
+                    zero_a, negative_a, nonfinite_coeff, nonfinite_disc, negative_disc,
+                    root_pairs, nonfinite_roots, both_positive, both_admissible, both_distinct,
+                    neither_admissible, zero_disc)
+    return x_all, y_all, energy_all, chip_all, valid_geometry, valid_energy, audit_counts
+
+
+CALIBRATION_COUNT_KEYS = (
+    "input_records", "skipped_geometry", "skipped_nonpositive_tot",
+    "attempted", "successful", "failed", "fallback_assigned",
+    "unresolved", "successful_below_threshold", "successful_threshold_compared",
+) + ROOT_COUNT_KEYS
+
+def calibration_audit(counts, nominal_threshold_keV, fallback_threshold_keV):
+    """Summarize actual branches, not inferred equality to a threshold."""
+    geometry, tot, attempted, successful, failed, fallback, below = map(int, counts[:7])
+    roots = dict(zip(ROOT_COUNT_KEYS, map(int, counts[7:]), strict=True))
+    comparable = bool(np.isfinite(nominal_threshold_keV) and nominal_threshold_keV > 0)
+    return dict(
+        input_records=geometry + tot + attempted, skipped_geometry=geometry,
+        skipped_nonpositive_tot=tot, attempted=attempted, successful=successful,
+        failed=failed, fallback_assigned=fallback, unresolved=failed - fallback,
+        successful_below_threshold=below,
+        successful_threshold_compared=successful if comparable else 0,
+        nominal_threshold_keV=float(nominal_threshold_keV) if comparable else None,
+        fallback_threshold_keV=float(fallback_threshold_keV),
+        **roots,
+    )
+
+def summarize_calibration_audits(acquisitions):
+    """Aggregate processed acquisitions; each uses its own nominal threshold."""
+    rows = [a["calibration_audit"] for a in acquisitions if "calibration_audit" in a]
+    if not rows:
+        return None
+    return {**{key: sum(row[key] for row in rows) for key in CALIBRATION_COUNT_KEYS},
+            "scope": "All hits passed to calibration, after reader clipping; before clustering and plot/export filters",
+            "acquisitions_with_audit": len(rows),
+            "root_diagnostics_scope": "Attempted pixel hits; roots evaluated for finite coefficients, nonzero a and finite nonnegative discriminant; admissible = finite E > max(0,t); flags overlap, not a partition"}

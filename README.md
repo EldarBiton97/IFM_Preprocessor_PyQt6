@@ -98,3 +98,39 @@ are frozen at reconstruction, as in the original program.
 histograms through the unchanged HDF5 export routine. `requirements.txt`
 lists the new application's Python packages. The legacy Tkinter application
 additionally requires `customtkinter` if you run it separately.
+
+
+### Pixel calibration audit
+
+After reconstruction, the dataset summary reports exact counts of ToT inversion
+attempts, successes, failures, actual threshold fallback assignments, unresolved
+failures, skipped records and successful inversions strictly below the nominal
+threshold. Each acquisition uses its own `.info` threshold (or the existing
+5 keV default if missing, explicitly labeled). Comparison is independent of
+the fallback checkbox. The audit covers all hits after reader clipping and
+before cluster and plot/export cuts. Per-file counts are stored in acquisition
+metadata; totals are included in the HDF5 provenance and timing-report JSON.
+These diagnostics do not reject or adjust any energies or timestamps.
+
+
+### Quadratic inversion diagnostics
+
+The calibration audit additionally counts hits with zero or negative `a`,
+nonfinite coefficients, negative or nonfinite discriminants, both finite
+positive roots, both admissible roots, two **distinct** admissible roots,
+neither admissible root, nonfinite roots, and zero discriminant. A root is
+admissible if it is finite and strictly greater than `max(0, t)`, matching
+the original solver (not the hardware threshold). Root pairs are evaluated
+for finite coefficients, nonzero `a` and finite nonnegative discriminant.
+A repeated admissible root counts in both-root totals but not the distinct
+ambiguity counter. Nonfinite roots are not accepted as positive/admissible.
+Coefficient flags can overlap; root flags also overlap. These are counts of
+attempted **hit records**, not unique detector pixels or photons. The UI
+uses the number of attempted records for coefficient/failure percentages
+and evaluated pairs for root percentages. Below-threshold comparisons still
+use successful calibrations with a known/default nominal threshold, not
+fallback assignments. All new counts are exported by the existing audit
+metadata and aggregate JSON paths. No root-selection, fallback, energy,
+clustering or clock calculations have changed. The observation repeats the
+quadratic arithmetic for eligible hits using scalar Numba reductions; no
+per-hit diagnostic arrays are retained. It adds some computation overhead.

@@ -247,6 +247,8 @@ def cluster_charge_sharing(
     photon_timing=None,
     diagnostic_offset_s=0.0,
     diagnostic_acquisition_index=0,
+    nominal_threshold_keV=0.0,
+    calibration_audit_out=None,
 ):
     """Calibrate and reconstruct same-chip photon clusters for one acquisition.
 
@@ -281,10 +283,18 @@ def cluster_charge_sharing(
             calibration_c,
             calibration_t,
             float(fallback_threshold_keV),
+            float(nominal_threshold_keV),
         )
     finally:
         set_num_threads(previous_threads)
 
+    # Only the six original arrays enter the clustering kernel.
+    from .calibration import calibration_audit
+    audit_counts = calibrated[-1]
+    calibrated = calibrated[:6]
+    if calibration_audit_out is not None:
+        calibration_audit_out.update(calibration_audit(
+            audit_counts, nominal_threshold_keV, fallback_threshold_keV))
     x_all, y_all, energy_all, chip_all, valid_geometry, valid_energy = calibrated
     dt_counts, dt_fine_counts = _compute_neighbor_dt_histogram(
         time_array, x_all, y_all, chip_all, valid_geometry

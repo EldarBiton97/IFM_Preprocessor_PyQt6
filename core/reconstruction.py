@@ -150,6 +150,7 @@ def process_dataset(
         fallback_keV = (
             acquisition["threshold_keV"] if use_threshold_fallback else 0.0
         )
+        calibration_audit = {}
         result = cluster_charge_sharing(
             raw_time,
             raw_tot,
@@ -162,8 +163,22 @@ def process_dataset(
             photon_timing=photon_timing,
             diagnostic_offset_s=offset,
             diagnostic_acquisition_index=i,
+            nominal_threshold_keV=acquisition["threshold_keV"],
+            calibration_audit_out=calibration_audit,
         )
         reconstruction_seconds += time.perf_counter() - started
+        calibration_audit["threshold_source"] = (
+            "Acquisition .info Threshold" if "Threshold" in acquisition["fields"]
+            else "Default 5 keV (not recorded in .info)"
+        )
+        progress(f"Calibration {Path(path).name}: "
+                 f"{calibration_audit['failed']:,} failed, "
+                 f"{calibration_audit['fallback_assigned']:,} fallback, "
+                 f"{calibration_audit['successful_below_threshold']:,} below threshold")
+        progress(f"Quadratic roots {Path(path).name}: "
+                 f"{calibration_audit['negative_discriminant']:,} negative discriminants, "
+                 f"{calibration_audit['both_distinct_roots_admissible']:,} distinct admissible pairs, "
+                 f"{calibration_audit['neither_root_admissible']:,} neither admissible")
         del raw_time, raw_tot, raw_matrix
         result = list(result)
         # Cluster on local detector time; never merge pixels from separate acquisitions.
@@ -190,6 +205,7 @@ def process_dataset(
                 threshold_keV=acquisition["threshold_keV"],
                 metadata=acquisition["fields"],
                 diagnostics=diagnostics,
+                calibration_audit=calibration_audit,
             )
         )
 

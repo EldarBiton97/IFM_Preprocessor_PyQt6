@@ -25,6 +25,7 @@ import numpy as np
 from core.models import ProcessedData
 from analysis.histograms import compute_qc
 from analysis.timing_diagnostics import NEIGHBOR_DT_FINE_STEP_NS
+from core.calibration import summarize_calibration_audits
 
 APP_NAME = "IFM One-Time Preprocessor"
 APP_VERSION = "1.4.1"
@@ -363,6 +364,10 @@ def export_processed_hdf5(
             data=json.dumps(data.acquisition_metadata, indent=2),
             dtype=string_dtype,
         )
+        calibration_summary = summarize_calibration_audits(data.acquisition_metadata)
+        if calibration_summary is not None:
+            provenance.create_dataset("calibration_audit_summary_json",
+                data=json.dumps(calibration_summary, indent=2), dtype=string_dtype)
         configured_exposure = sum(
             max(
                 0.0,
@@ -449,6 +454,7 @@ def export_processed_hdf5(
                     configured_exposure_in_export_window_s=configured_exposure,
                     recommended_charge_window_ns=data.recommended_charge_window_ns,
                     acquisitions=data.acquisition_metadata,
+                    calibration_audit_summary=calibration_summary,
                 ),
                 report_file,
                 indent=2,

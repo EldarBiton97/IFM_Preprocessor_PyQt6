@@ -32,6 +32,7 @@ from analysis.timing_diagnostics import (
     NEIGHBOR_DT_MAX_NS, PhotonTimingConfig, export_photon_timing_report,
 )
 from core.reconstruction import process_dataset
+from core.calibration import summarize_calibration_audits
 from core.t3p_reader import acquisition_file_key
 from data_export.hdf5_export import export_processed_hdf5
 from ui.plots import PlotPanel, default_plot_styles
@@ -563,6 +564,46 @@ class MainWindow(QMainWindow):
             f"Spectrum / time-walk bins: {context['energy_bin_width_keV']:g} keV / "
             f"{context['dt_bin_width_ns']:g} ns",
         ]
+        audit = summarize_calibration_audits(data.acquisition_metadata)
+        if audit is not None:
+            def percent(n, d):
+                return f"{100*n/d:.4f}%" if d else "n/a"
+            lines.extend([
+                "", "--- PIXEL CALIBRATION (all processed hits) ---",
+                f"Input records: {audit['input_records']:,}",
+                f"Skipped geometry / nonpositive ToT: {audit['skipped_geometry']:,} / {audit['skipped_nonpositive_tot']:,}",
+                f"Attempted / successful: {audit['attempted']:,} / {audit['successful']:,}",
+                f"Failed: {audit['failed']:,} ({percent(audit['failed'], audit['attempted'])} of attempts)",
+                f"Fallback assigned: {audit['fallback_assigned']:,} ({percent(audit['fallback_assigned'], audit['attempted'])} of attempts)",
+                f"Unresolved failures: {audit['unresolved']:,}",
+                f"Successful below nominal threshold: {audit['successful_below_threshold']:,} "
+                f"({percent(audit['successful_below_threshold'], audit['successful_threshold_compared'])} of compared successes)",
+                "", "--- QUADRATIC ROOT DIAGNOSTICS (pixel hits) ---",
+                f"Zero a: {audit['zero_a']:,} ({percent(audit['zero_a'], audit['attempted'])} of attempts)",
+                f"Negative a: {audit['negative_a']:,} ({percent(audit['negative_a'], audit['attempted'])} of attempts)",
+                f"Nonfinite coefficients: {audit['nonfinite_coefficients']:,}",
+                f"Nonfinite discriminant: {audit['nonfinite_discriminant']:,}",
+                f"Negative discriminant: {audit['negative_discriminant']:,} ({percent(audit['negative_discriminant'], audit['attempted'])} of attempts)",
+                f"Root pairs evaluated: {audit['root_pairs_evaluated']:,}",
+                f"Nonfinite root(s): {audit['nonfinite_roots']:,}",
+                f"Both roots positive: {audit['both_roots_positive']:,} ({percent(audit['both_roots_positive'], audit['root_pairs_evaluated'])} of evaluated pairs)",
+                f"Both roots admissible: {audit['both_roots_admissible']:,} ({percent(audit['both_roots_admissible'], audit['root_pairs_evaluated'])} of evaluated pairs)",
+                f"Both distinct roots admissible: {audit['both_distinct_roots_admissible']:,}",
+                f"Neither root admissible: {audit['neither_root_admissible']:,} ({percent(audit['neither_root_admissible'], audit['root_pairs_evaluated'])} of evaluated pairs)",
+                f"Zero discriminant: {audit['zero_discriminant']:,}",
+                "Admissible = finite energy > max(0, t). Root flags overlap; not a partition.",
+                "", "Per acquisition:",
+            ])
+            for row in data.acquisition_metadata:
+                a = row.get("calibration_audit")
+                if a is not None:
+                    lines.append(f"{row['filename']}: {a['failed']:,} / {a['fallback_assigned']:,} / {a['successful_below_threshold']:,} "
+                                 f"(threshold {a['nominal_threshold_keV']} keV; {a['threshold_source']})")
+                    lines.append("  Counts above: failed / fallback / below threshold")
+                    lines.append(f"  Attempts / root pairs: {a['attempted']:,} / {a['root_pairs_evaluated']:,}")
+                    lines.append(f"  Zero a / negative a / negative discriminant: {a['zero_a']:,} / {a['negative_a']:,} / {a['negative_discriminant']:,}")
+                    lines.append(f"  Both positive / both admissible / both distinct admissible / neither admissible: {a['both_roots_positive']:,} / {a['both_roots_admissible']:,} / {a['both_distinct_roots_admissible']:,} / {a['neither_root_admissible']:,}")
+                    lines.append(f"  Nonfinite coefficients / discriminant / roots / zero discriminant: {a['nonfinite_coefficients']:,} / {a['nonfinite_discriminant']:,} / {a['nonfinite_roots']:,} / {a['zero_discriminant']:,}")
         self._set_summary("\n".join(lines))
 
     def _recluster_recommended(self):
