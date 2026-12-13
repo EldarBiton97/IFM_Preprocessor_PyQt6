@@ -36,6 +36,9 @@ import numpy as np
 from numba import get_num_threads, njit, set_num_threads
 
 from .calibration import _calibrate_pixels
+from analysis.localization_diagnostics import PIXELS, new_state, observe_localization
+from analysis.port_diagnostics import new_port_state
+from analysis.port_occupancy import new_records, MAX_RECORDS
 from analysis.timing_diagnostics import (
     _compute_neighbor_dt_histogram,
     _new_timing_state,
@@ -85,6 +88,14 @@ def _cluster_calibrated(
     timing_state=None,
     timing_edges=None,
     timing_parameters=None,
+    localization_state=None,
+    localization_thresholds=None,
+    localization_edges=None,
+    localization_parameters=None,
+    port_state=None,
+    port_masks=None,
+    occupancy_records=None,
+    occupancy_limit=0,
 ):
     """Form photon clusters from a single already-time-sorted hit array.
 
@@ -103,6 +114,9 @@ def _cluster_calibrated(
     cluster_queue = np.empty(event_count, dtype=np.int64)
     cluster_count = 0
     span_rejected_links = 0
+    # Worker-private scratch, bounded by detector size, not number of hits.
+    stamps = np.zeros(PIXELS if localization_state is not None else 0, dtype=np.int64)
+    best = np.empty(PIXELS if localization_state is not None else 0, dtype=np.float64)
 
     for seed_index in range(event_count):
         if not valid_geometry[seed_index] or assigned[seed_index]:
@@ -210,6 +224,15 @@ def _cluster_calibrated(
                 cluster_max_time, output_energy[cluster_count], bad_energy_count,
                 cluster_count,
             )
+        if localization_state is not None:
+            observe_localization(
+                localization_state, localization_thresholds, localization_edges,
+                localization_parameters, cluster_queue, queue_tail, x_all, y_all,
+                energy_all, valid_energy, cluster_min_time, output_energy[cluster_count],
+                bad_energy_count, maximum_energy, representative_x, representative_y,
+                stamps, best, cluster_count + 1, port_state, port_masks,
+                occupancy_records, occupancy_limit,
+            )
         cluster_count += 1
 
     return cluster_count, span_rejected_links
@@ -249,6 +272,7 @@ def cluster_charge_sharing(
     diagnostic_acquisition_index=0,
     nominal_threshold_keV=0.0,
     calibration_audit_out=None,
+    localization=None,
 ):
     """Calibrate and reconstruct same-chip photon clusters for one acquisition.
 
@@ -335,10 +359,37 @@ def cluster_charge_sharing(
             config.energy_min_keV, config.energy_max_keV, config.histogram_step_ns,
             diagnostic_offset_s, fallback_threshold_keV), dtype=np.float64)
 
+    localization_states = None
+    port_states = None
+    occupancy_states = None
+    occupancy_limit = 0
+    if localization is not None:
+        config = localization.config
+        per_state = sum(a.nbytes for a in localization.state)
+        scratch = PIXELS * 16
+        if localization.ports is not None:
+            per_state += sum(a.nbytes for a in localization.ports.state)
+        if per_state * (len(sections)+1) + scratch * len(sections) > 256 * 1024**2:
+            raise ValueError("Localization diagnostics exceed 256 MiB of aggregate/scratch arrays. Use fewer workers or coarser bins.")
+        localization_states = [new_state(config) for _ in sections]
+        localization_thresholds = config.thresholds
+        localization_edges = config.margin_edges
+        localization_parameters = config.parameters(diagnostic_offset_s)
+        if localization.ports is not None:
+            port_states = [new_port_state(localization_thresholds) for _ in sections]
+            if localization.ports.occupancy is not None:
+                occupancy_states = [new_records() for _ in sections]
+                occupancy_limit = (MAX_RECORDS-localization.ports.occupancy.record_count)//len(sections)
+
     def reconstruct(section):
         span = slice(*section)
-        optional = () if diagnostic_states is None else (
+        optional = (None, None, None) if diagnostic_states is None else (
             diagnostic_states[section_indices[section]], timing_edges, timing_parameters)
+        loc_optional = () if localization_states is None else (
+            localization_states[section_indices[section]], localization_thresholds,
+            localization_edges, localization_parameters)
+        port_optional = () if port_states is None else (port_states[section_indices[section]], localization.ports.masks)
+        occupancy_optional = () if occupancy_states is None else (occupancy_states[section_indices[section]], occupancy_limit)
         return _cluster_calibrated(
             time_array[span],
             tot_array[span],
@@ -347,6 +398,9 @@ def cluster_charge_sharing(
             maximum_span_s,
             *(column[span] for column in output),
             *optional,
+            *loc_optional,
+            *port_optional,
+            *occupancy_optional,
         )
 
     section_indices = {section: i for i, section in enumerate(sections)}
@@ -362,6 +416,13 @@ def cluster_charge_sharing(
             photon_timing.merge_section(state, diagnostic_acquisition_index, diagnostic_offset_s)
         photon_timing.acquisitions.append(
             (photon_timing.state[0].sum(axis=1) - before_counts).tolist())
+    if localization_states is not None:
+        localization.merge_acquisition(localization_states, diagnostic_acquisition_index)
+        if port_states is not None:
+            localization.ports.merge_acquisition(port_states, diagnostic_acquisition_index)
+            if occupancy_states is not None:
+                localization.ports.occupancy.merge(diagnostic_acquisition_index, occupancy_states,
+                                                   [r[0] for r in result])
     written = rejected = 0
     for (start, _), (clusters, span_rejections) in zip(sections, result):
         if written != start:

@@ -28,6 +28,7 @@ from numba import get_num_threads
 from .calibration import load_calibration_matrices
 from .charge_sharing import cluster_charge_sharing, default_cpu_workers
 from .models import ProcessedData
+from analysis.localization_diagnostics import LocalizationAccumulator
 from .t3p_reader import load_advacam_t3p, selected_acquisitions
 from analysis.timing_diagnostics import (
     NEIGHBOR_DT_BINS,
@@ -61,6 +62,7 @@ def process_dataset(
     timeline_mode="contiguous",
     use_threshold_fallback=True,
     photon_timing_config=None,
+    localization_config=None,
 ):
     """Reconstruct photon arrays from the chosen raw .t3p acquisitions.
 
@@ -93,6 +95,8 @@ def process_dataset(
         raise ValueError("CPU workers must be at least one.")
     photon_timing = (PhotonTimingAccumulator(photon_timing_config, maximum_span_ns)
                      if photon_timing_config is not None else None)
+    localization = (LocalizationAccumulator(localization_config)
+                    if localization_config is not None else None)
     progress = progress_callback or (lambda message: None)
     acquisitions = selected_acquisitions(
         folder, selected_files, timeline_mode=timeline_mode
@@ -165,6 +169,7 @@ def process_dataset(
             diagnostic_acquisition_index=i,
             nominal_threshold_keV=acquisition["threshold_keV"],
             calibration_audit_out=calibration_audit,
+            localization=localization,
         )
         reconstruction_seconds += time.perf_counter() - started
         calibration_audit["threshold_source"] = (
@@ -273,4 +278,5 @@ def process_dataset(
         active_window_starts_s=np.asarray(active_starts, dtype=np.float64),
         active_window_ends_s=np.asarray(active_ends, dtype=np.float64),
         photon_timing=photon_timing,
+        localization=localization,
     )

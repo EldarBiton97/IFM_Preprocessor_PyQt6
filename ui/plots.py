@@ -2,7 +2,7 @@
 
 Nothing in this file decodes T3P packets, changes ToA, calibrates ToT, or
 clusters pixels. ``analysis.histograms.compute_qc`` supplies the histograms.
-The four energy curves can be switched on/off independently without parsing
+Exact cluster-size energy curves can be switched on/off independently without parsing
 the detector data again.
 """
 
@@ -14,6 +14,7 @@ from matplotlib.figure import Figure
 from PyQt6.QtWidgets import QVBoxLayout, QWidget
 
 from analysis.histograms import SENSOR_HEIGHT, SENSOR_WIDTH
+from ui.energy_spectrum import draw_exact_energy
 from analysis.timing_diagnostics import NEIGHBOR_DT_MAX_NS
 
 
@@ -59,7 +60,8 @@ class PlotPanel(QWidget):
         axis.set_axis_off()
         self.canvas.draw_idle()
 
-    def render(self, qc: dict, data, context: dict, shown_curves: set[str], style: dict):
+    def render(self, qc: dict, data, context: dict, shown_curves: set[str], style: dict,
+               log_energy_counts: bool = False):
         """Render histogram arrays; display selections do not alter ``data``."""
         self.figure.clear()
         axis = self.figure.add_subplot(111)
@@ -99,27 +101,7 @@ class PlotPanel(QWidget):
             axis.legend(loc="upper right", fontsize=9)
 
         elif self.kind == "energy":
-            edges = qc["energy_edges_keV"]
-            centers = 0.5 * (edges[:-1] + edges[1:])
-            definitions = (
-                ("total", "energy_counts", "peak_total_keV", "Total", "#1f618d", "-", 1.5),
-                ("singlet", "energy_counts_singlet", "peak_singlet_keV", "1-px singlets", "#27ae60", "--", 1.1),
-                ("doublet", "energy_counts_doublet", "peak_doublet_keV", "2-px doublets", "#d35400", ":", 1.1),
-                ("multiplet", "energy_counts_multiplet", "peak_multiplet_keV", "3+ px multiplets", "#8e44ad", "-.", 1.0),
-            )
-            for name, counts_key, peak_key, label, color, linestyle, width in definitions:
-                if name not in shown_curves:
-                    continue
-                peak = qc[peak_key]
-                suffix = f" (peak {peak:.1f} keV)" if peak is not None and name != "multiplet" else ""
-                axis.step(centers, qc[counts_key], where="mid", linewidth=width,
-                          linestyle=linestyle, color=color, label=label + suffix)
-            axis.set_xlim(context["energy_min_keV"], context["energy_max_keV"])
-            if shown_curves:
-                axis.legend(loc="upper right", fontsize=9)
-            else:
-                axis.text(0.5, 0.5, "Select a spectrum curve above",
-                          ha="center", va="center", transform=axis.transAxes)
+            draw_exact_energy(axis, qc, context, shown_curves, log_energy_counts)
         else:
             raise ValueError(f"Unknown plot kind: {self.kind}")
 

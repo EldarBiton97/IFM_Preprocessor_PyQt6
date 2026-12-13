@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from analysis.localization_diagnostics import LocalizationAccumulator
 from analysis.timing_diagnostics import (
     NEIGHBOR_DT_BINS,
     NEIGHBOR_DT_FINE_BINS,
@@ -74,3 +75,4 @@ class ProcessedData:
         default_factory=lambda: np.array([], dtype=np.float64)
     )
     photon_timing: PhotonTimingAccumulator | None = None
+    localization: LocalizationAccumulator | None = None
