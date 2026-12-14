@@ -3,16 +3,15 @@ from __future__ import annotations
 from pathlib import Path
 import numpy as np
 from matplotlib.colors import LogNorm
-from matplotlib.figure import Figure
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from PyQt6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QLabel,QComboBox,QLineEdit,QCheckBox,
-    QPushButton,QPlainTextEdit,QTabWidget,QFormLayout,QFileDialog,QMessageBox,QDialog,QDialogButtonBox)
+    QPushButton,QPlainTextEdit,QTabWidget,QFormLayout,QFileDialog,QMessageBox)
+from ui.plot_widget import PlotWidget
 from analysis.pnr_diagnostics import PNRConfig, pnr_report, save_report, POPULATIONS, GROUPS
 
 class PNRPanel(QWidget):
     def __init__(self,runner,parent=None):
         super().__init__(parent); self.runner=runner; self.data=None; self.report=None; self.context=None; self.rois=None; self.busy=False
-        self.plot_labels={}; v=QVBoxLayout(self)
+        v=QVBoxLayout(self)
         self.status=QLabel(); self.status.setWordWrap(True); v.addWidget(self.status)
         row=QHBoxLayout(); self.acq=QComboBox(); self.acq.addItem('All acquisitions',None); row.addWidget(self.acq)
         self.population=QComboBox(); self.population.addItems(POPULATIONS); row.addWidget(self.population); v.addLayout(row)
@@ -22,7 +21,7 @@ class PNRPanel(QWidget):
         v.addLayout(form)
         row=QHBoxLayout(); self.run=QPushButton('Calculate merging diagnostics'); self.run.clicked.connect(self.calculate); row.addWidget(self.run)
         self.save=QPushButton('Save diagnostics JSON…'); self.save.clicked.connect(self.export); row.addWidget(self.save)
-        self.labels=QPushButton('Edit plot labels…'); self.labels.clicked.connect(self.edit_labels); row.addWidget(self.labels); v.addLayout(row)
+        v.addLayout(row)
         row=QHBoxLayout(); self.kind=QComboBox(); self.kind.addItems(('Energy by cluster size','Energy vs temporal span','Detected event rate map','High-energy cluster map','Expected forward pairs map')); row.addWidget(self.kind)
         self.log=QCheckBox('Log counts / color scale'); self.log.setChecked(True); row.addWidget(self.log); v.addLayout(row)
         row=QHBoxLayout(); self.curves=[]
@@ -30,7 +29,7 @@ class PNRPanel(QWidget):
             cb=QCheckBox(g); cb.setChecked(True); self.curves.append(cb); row.addWidget(cb); cb.toggled.connect(self.draw)
         row.addStretch(); v.addLayout(row)
         self.tabs=QTabWidget(); v.addWidget(self.tabs,1)
-        page=QWidget(); pv=QVBoxLayout(page); self.fig=Figure(figsize=(9,5),constrained_layout=True); self.canvas=FigureCanvasQTAgg(self.fig); pv.addWidget(NavigationToolbar2QT(self.canvas,page)); pv.addWidget(self.canvas,1); self.tabs.addTab(page,'Plots')
+        self.plot = PlotWidget((9, 5), redraw=self.draw); self.tabs.addTab(self.plot,'Plots')
         self.summary=QPlainTextEdit(); self.summary.setReadOnly(True); self.tabs.addTab(self.summary,'Counts / model / ports')
         self.guide=QPlainTextEdit(); self.guide.setReadOnly(True); self.tabs.addTab(self.guide,'Guide')
         self.guide.setPlainText('Phase 4: no photon is changed, split, merged or rejected. High energy and long spans are warning signs only. The default 39.75 keV is 1.5 × 26.5 keV, not a validated multi-photon discriminator. Choose another threshold for a different beam.\n\nAll reconstructed clusters and the last preview/export selection are reported separately. Energy histograms exclude unresolved calibration failures; all-cluster rate includes nominal clusters even if energy failed. Repeated-hit counts reuse Phase 1 capture; selected repeat counts require matching cuts.\n\nLocal rate is reconstructed events per physical representative pixel divided by configured active exposure. Independent acquisition estimates are added, never pair across acquisitions. The model assumes stationary independent Poisson arrivals with measured rates: expected forward neighbor pairs = T × window × sum(r_i × sum r_j), where j is one of 8 distinct same-chip neighbors. The event-weighted probability of ≥1 forward neighbor is sum(n_i × [1-exp(-window × sum r_j)])/sum(n_i). Neither estimates true lost photons; already merged and unrecorded photons, footprints, bunching, dead time and finite edge effects are not included. Port rows count initiating events by nominal ROI and include neighbors outside it. Rates exclude acquisitions without usable exposure metadata.\n\nChange preview cuts in main panel and update preview before recalculating. ROI layout definitions may be changed without reconstruction here; no port-boundary claims are made by this tab. JSON contains aggregate histograms and maps, not extra per-photon fields.')
@@ -98,8 +97,9 @@ class PNRPanel(QWidget):
             q=a['populations'][self.population.currentIndex()]; lines.append(f'{a["filename"]}: exposure {fmt(q["exposure_s"])} s; '+(q['model_omitted_reason'] or 'model included'))
         lines+=['','Limitations:',*r['warnings']]; self.summary.setPlainText('\n'.join(lines)); self.draw()
     def draw(self,*_):
-        self.fig.clear(); ax=self.fig.add_subplot(111)
-        if self.report is None: ax.text(.5,.5,'Calculate merging diagnostics',ha='center',va='center',transform=ax.transAxes); ax.set_axis_off(); self.canvas.draw_idle(); return
+        self.plot.select_view(self.kind.currentIndex())
+        ax = self.plot.axes(1, 1)[0]
+        if self.report is None: ax.text(.5,.5,'Calculate merging diagnostics',ha='center',va='center',transform=ax.transAxes); ax.set_axis_off(); self.plot.done(); return
         r=self.report; p=r['populations'][self.population.currentIndex()]; k=self.kind.currentIndex(); ee=r['energy_edges_keV']; se=r['span_edges_ns']
         if k==0:
             for j,g in enumerate(GROUPS):
@@ -113,18 +113,10 @@ class PNRPanel(QWidget):
             if m is None: ax.text(.5,.5,'No valid exposure for model',ha='center',va='center',transform=ax.transAxes)
             else:
                 positive=m[m>0]; norm=LogNorm(vmin=float(positive.min()),vmax=max(float(positive.max()),float(positive.min())*1.001)) if self.log.isChecked() and len(positive) else None
-                im=ax.imshow(np.ma.masked_less_equal(m,0) if norm else m,origin='lower',aspect=aspect,extent=extent,interpolation='nearest',norm=norm); self.fig.colorbar(im,ax=ax,label=unit)
+                im=ax.imshow(np.ma.masked_less_equal(m,0) if norm else m,origin='lower',aspect=aspect,extent=extent,interpolation='nearest',norm=norm); self.plot.fig.colorbar(im,ax=ax,label=unit)
             if k>=2: ax.axvline(255.5,ls='--',color='gray',lw=.7)
             ax.set(xlabel=xlabel,ylabel=ylabel,title=title)
-        if k in self.plot_labels: ax.set(title=self.plot_labels[k][0],xlabel=self.plot_labels[k][1],ylabel=self.plot_labels[k][2])
-        self.canvas.draw_idle()
-    def edit_labels(self):
-        if not self.fig.axes: return
-        ax=self.fig.axes[0]; d=QDialog(self); d.setWindowTitle('Plot labels'); form=QFormLayout(d); fields=[]
-        for label,val in [('Title',ax.get_title()),('X label',ax.get_xlabel()),('Y label',ax.get_ylabel())]:
-            w=QLineEdit(val); form.addRow(label,w); fields.append(w)
-        b=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel); b.accepted.connect(d.accept); b.rejected.connect(d.reject); form.addRow(b)
-        if d.exec(): self.plot_labels[self.kind.currentIndex()]=tuple(w.text() for w in fields); self.draw()
+        self.plot.done()
     def export(self):
         if self.report is None or self.busy: return
         path,_=QFileDialog.getSaveFileName(self,'Save PNR diagnostics','pnr_merging_diagnostics.json','JSON (*.json)')

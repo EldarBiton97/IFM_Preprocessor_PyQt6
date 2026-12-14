@@ -2,11 +2,10 @@
 from __future__ import annotations
 from pathlib import Path
 import numpy as np
-from matplotlib.figure import Figure
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from PyQt6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QLabel,QComboBox,QLineEdit,
     QCheckBox,QPushButton,QTableWidget,QTableWidgetItem,QHeaderView,QTabWidget,QPlainTextEdit,
-    QFileDialog,QMessageBox,QFormLayout,QDialog,QDialogButtonBox)
+    QFileDialog,QMessageBox,QFormLayout)
+from ui.plot_widget import PlotWidget
 from analysis.port_occupancy import SCENARIOS,DEFAULT_WINDOWS_NS,sensitivity_report,save_report
 
 class OccupancyPanel(QWidget):
@@ -25,7 +24,7 @@ class OccupancyPanel(QWidget):
         form.addRow('Energy margin (keV)',self.margin); form.addRow('Integration windows (ns, comma-separated)',self.windows); form.addRow('Window phase (fraction, 0 ≤ phase < 1)',self.phase); v.addLayout(form)
         row=QHBoxLayout(); self.run=QPushButton('Calculate sensitivity'); self.run.clicked.connect(self.calculate); row.addWidget(self.run)
         self.save=QPushButton('Save aggregate sensitivity JSON…'); self.save.clicked.connect(self.export); row.addWidget(self.save)
-        self.labels=QPushButton('Edit plot labels…'); self.labels.clicked.connect(self.edit_labels); row.addWidget(self.labels); v.addLayout(row)
+        v.addLayout(row)
         row=QHBoxLayout(); self.metric=QComboBox(); self.metric.addItems(('P(N=1 | N≥1)','P(N≥2 | N≥1)','P(N=1)')); row.addWidget(self.metric)
         self.log=QCheckBox('Log y-axis'); row.addWidget(self.log); self.curves=[]
         for name in SCENARIOS:
@@ -34,7 +33,7 @@ class OccupancyPanel(QWidget):
         self.summary=QLabel(); self.summary.setWordWrap(True); v.addWidget(self.summary)
         self.table=QTableWidget(); self.table.setColumnCount(11); self.table.setHorizontalHeaderLabels(('Window (ns)','Scenario','Windows','Empty','N=1','N=2','N≥3','Photons in full bins','P(1|≥1)','P(≥2|≥1)','P(1)'))
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers); self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents); self.tabs.addTab(self.table,'Occupancy counts')
-        page=QWidget(); pv=QVBoxLayout(page); self.fig=Figure(figsize=(9,5),constrained_layout=True); self.canvas=FigureCanvasQTAgg(self.fig); pv.addWidget(NavigationToolbar2QT(self.canvas,page)); pv.addWidget(self.canvas,1); self.tabs.addTab(page,'Occupancy sensitivity plot')
+        self.plot = PlotWidget((9, 5), redraw=self.draw); self.tabs.addTab(self.plot,'Occupancy sensitivity plot')
         self.notes=QPlainTextEdit(); self.notes.setReadOnly(True); self.tabs.addTab(self.notes,'Guide')
         self.layout_choice.currentIndexChanged.connect(self.layout_changed); self.acq.currentIndexChanged.connect(self.invalidate); self.margin.currentIndexChanged.connect(self.invalidate)
         self.windows.textChanged.connect(self.invalidate); self.phase.textChanged.connect(self.invalidate); self.metric.currentIndexChanged.connect(self.draw); self.log.toggled.connect(self.draw)
@@ -118,7 +117,8 @@ class OccupancyPanel(QWidget):
         self.draw()
 
     def draw(self,*_):
-        self.fig.clear(); ax=self.fig.add_subplot(111); r=self.report
+        self.plot.select_view(self.metric.currentIndex())
+        ax = self.plot.axes(1, 1)[0]; r=self.report
         if r:
             key=('p1_given_nonempty','p_ge2_given_nonempty','p1')[self.metric.currentIndex()]
             for s,cb in zip(SCENARIOS,self.curves):
@@ -129,13 +129,8 @@ class OccupancyPanel(QWidget):
             if self.log.isChecked() and any(np.any(np.asarray(line.get_ydata())>0) for line in ax.lines): ax.set_yscale('log')
             ax.set(title=self.title+' — '+self.metric.currentText(),xlabel=self.xlabel,ylabel=self.ylabel); ax.grid(alpha=.2)
         else: ax.text(.5,.5,'Calculate sensitivity to display the curves.',ha='center',va='center',transform=ax.transAxes); ax.set_axis_off()
-        self.canvas.draw_idle()
+        self.plot.done()
 
-    def edit_labels(self):
-        d=QDialog(self); d.setWindowTitle('Plot labels'); f=QFormLayout(d); edits=[QLineEdit(v) for v in (self.title,self.xlabel,self.ylabel)]
-        for label,e in zip(('Title','x label','y label'),edits): f.addRow(label,e)
-        b=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel); b.accepted.connect(d.accept); b.rejected.connect(d.reject); f.addRow(b)
-        if d.exec(): self.title,self.xlabel,self.ylabel=[e.text() for e in edits]; self.draw()
 
     def export(self):
         if not self.report: return

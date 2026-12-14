@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 from PyQt6.QtCore import Qt, QThread
 from PyQt6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+    QCheckBox, QComboBox, QFileDialog, QFormLayout,
     QFrame, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox,
     QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter,
     QTabWidget, QVBoxLayout, QWidget,
@@ -214,9 +214,6 @@ class MainWindow(QMainWindow):
         self.preview_button = QPushButton("Refresh all QC plots")
         self.preview_button.clicked.connect(self._render_preview)
         actions_layout.addWidget(self.preview_button)
-        self.plot_settings_button = QPushButton("Edit figure labels…")
-        self.plot_settings_button.clicked.connect(self._edit_plot_styles)
-        actions_layout.addWidget(self.plot_settings_button)
         self.export_button = QPushButton("Export reconstructed HDF5…")
         self.export_button.setObjectName("ExportButton")
         self.export_button.clicked.connect(self._choose_export_path)
@@ -260,6 +257,7 @@ class MainWindow(QMainWindow):
         for kind, title in (("energy", "Energy spectrum"), ("timeline", "Photon timeline"),
                             ("dt", "Adjacent-pixel time-walk"), ("image", "Detector image")):
             panel = PlotPanel(kind)
+            panel.redraw = lambda panel=panel: self._draw_panel(panel) if self.qc is not None else panel.show_placeholder()
             self.plot_panels[kind] = panel
             if kind == "energy":
                 energy_split = QSplitter(Qt.Orientation.Vertical)
@@ -886,57 +884,10 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("HDF5 export completed")
         QMessageBox.information(self, "Export complete", message)
 
-    def _edit_plot_styles(self):
-        """Lightweight text-only figure settings; histogram data is unchanged."""
-        dialog = QDialog(self)
-        dialog.setWindowTitle("QC plot labels")
-        dialog.resize(540, 445)
-        layout = QVBoxLayout(dialog)
-        tabs = QTabWidget()
-        layout.addWidget(tabs)
-        fields = {}
-        flags = {}
-        for kind, title in (("energy", "Energy"), ("timeline", "Timeline"),
-                            ("dt", "Time-walk"), ("image", "Image")):
-            page = QWidget()
-            form = QFormLayout(page)
-            style = self.plot_styles[kind]
-            fields[kind] = {}
-            for name, label in (("title", "Title"), ("xlabel", "X-axis label"),
-                                ("ylabel", "Y-axis label")):
-                entry = QLineEdit(style[name])
-                fields[kind][name] = entry
-                form.addRow(label, entry)
-            if kind == "image":
-                entry = QLineEdit(style["colorbar_label"])
-                fields[kind]["colorbar_label"] = entry
-                form.addRow("Colorbar label", entry)
-            flags[kind] = {}
-            for name, label in (("show_energy_range", "Append energy limits to title"),
-                                ("show_bin_width", "Append bin width to count label")):
-                check = QCheckBox(label)
-                check.setChecked(style.get(name, False))
-                flags[kind][name] = check
-                form.addRow(check)
-            tabs.addTab(page, title)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
-                                   QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        layout.addWidget(buttons)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            for kind, values in fields.items():
-                self.plot_styles[kind].update({name: entry.text().replace(r"\n", "\n")
-                                               for name, entry in values.items()})
-                self.plot_styles[kind].update({name: checkbox.isChecked()
-                                               for name, checkbox in flags[kind].items()})
-            if self.qc is not None:
-                for panel in self.plot_panels.values():
-                    self._draw_panel(panel)
 
     def _set_busy(self, busy: bool):
         for button in (self.files_button, self.folder_button, self.calibration_button,
-                       self.process_button, self.plot_settings_button, self.roi_button, self.roi_clear):
+                       self.process_button, self.roi_button, self.roi_clear):
             button.setEnabled(not busy)
         for control in list(self.entries.values()) + list(self.timing_entries.values()) + list(self.localization_entries.values()) + [
             self.timeline_mode, self.threshold_fallback, self.cpu_spin, self.timing_check, self.localization_check, self.occupancy_check,

@@ -22,7 +22,7 @@ def draw_spatial_spectra(ax, report, shown_regions, shown_sizes, total=True, log
         for label,h,ls,lw in curves:
             values=h / h.sum() if normalize and h.sum() else h
             ax.stairs(values,edges,label=f'{name} · {label} (n={int(h.sum()):,})',
-                      color=region_color(i),linestyle=ls,linewidth=lw)
+                      color=region_color(i),linestyle=ls,linewidth=lw, gid=f'{name} · {label}')
             positive |= bool(np.any(h>0)); lines+=1
     ax.set(xlim=(edges[0],edges[-1]),xlabel='Reconstructed cluster energy (keV)',
            ylabel='Fraction per bin (each curve normalized)' if normalize else 'Counts per bin',

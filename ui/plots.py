@@ -9,10 +9,7 @@ the detector data again.
 from __future__ import annotations
 
 import numpy as np
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
-from matplotlib.figure import Figure
-from PyQt6.QtWidgets import QVBoxLayout, QWidget
-
+from ui.plot_widget import PlotWidget
 from analysis.histograms import SENSOR_HEIGHT, SENSOR_WIDTH
 from ui.energy_spectrum import draw_exact_energy
 from analysis.timing_diagnostics import NEIGHBOR_DT_MAX_NS
@@ -36,42 +33,40 @@ def default_plot_styles():
     }
 
 
-class PlotPanel(QWidget):
+class PlotPanel(PlotWidget):
     """One independently zoomable/pannable Matplotlib figure in a Qt tab."""
 
     def __init__(self, kind: str, parent=None):
-        super().__init__(parent)
+        defaults = default_plot_styles()[kind]
+        options = {"show_energy_range": ("Append energy range to the default title",
+                                        defaults["show_energy_range"])}
+        if kind != "image":
+            options["show_bin_width"] = ("Append bin width to the default count label",
+                                         defaults["show_bin_width"])
+        super().__init__((9, 6), parent=parent, label_options=options)
+        self.figure = self.fig
         self.kind = kind
-        self.figure = Figure(figsize=(9, 6), constrained_layout=True, dpi=100)
-        self.canvas = FigureCanvasQTAgg(self.figure)
-        self.toolbar = NavigationToolbar2QT(self.canvas, self)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(4, 4, 4, 4)
-        layout.addWidget(self.toolbar)
-        layout.addWidget(self.canvas, stretch=1)
         self.show_placeholder()
 
     def show_placeholder(self):
-        self.figure.clear()
-        axis = self.figure.add_subplot(111)
+        axis = self.axes(1, 1)[0]
         axis.text(0.5, 0.5, "Select acquisitions and run reconstruction\n"
                   "to display this plot.", ha="center", va="center",
                   fontsize=13, color="#64748b", transform=axis.transAxes)
         axis.set_axis_off()
-        self.canvas.draw_idle()
+        self.done()
 
     def render(self, qc: dict, data, context: dict, shown_curves: set[str], style: dict,
                log_energy_counts: bool = False):
         """Render histogram arrays; display selections do not alter ``data``."""
-        self.figure.clear()
-        axis = self.figure.add_subplot(111)
+        axis = self.axes(1, 1)[0]
         if self.kind == "image":
             image = axis.imshow(
                 np.log10(qc["hit_map"].T + 1.0),
                 origin="lower", extent=[0, SENSOR_WIDTH, 0, SENSOR_HEIGHT],
                 cmap="viridis", aspect="equal",
             )
-            colorbar = self.figure.colorbar(image, ax=axis, fraction=0.046, pad=0.04)
+            colorbar = self.fig.colorbar(image, ax=axis, fraction=0.046, pad=0.04)
             colorbar.set_label(style.get("colorbar_label", ""))
 
         elif self.kind == "timeline":
@@ -91,10 +86,10 @@ class PlotPanel(QWidget):
             axis.step(centers, qc["neighbor_dt_counts"], where="mid",
                       linewidth=1.35, color="#2563eb", label="Adjacent hits")
             axis.axvline(data.charge_window_ns, color="#e74c3c", linewidth=1.5,
-                         label=f"Active window ({data.charge_window_ns:g} ns)")
+                         gid="active-window", label=f"Active window ({data.charge_window_ns:g} ns)")
             axis.axvline(data.recommended_charge_window_ns,
                          color="#16a34a", linestyle="--", linewidth=1.5,
-                         label=f"99.5% knee ({data.recommended_charge_window_ns:g} ns)")
+                         gid="recommended-window", label=f"99.5% knee ({data.recommended_charge_window_ns:g} ns)")
             if np.any(qc["neighbor_dt_counts"] > 0):
                 axis.set_yscale("log")
             axis.set_xlim(0.0, NEIGHBOR_DT_MAX_NS)
@@ -108,11 +103,11 @@ class PlotPanel(QWidget):
         if self.kind != "image":
             axis.grid(True, alpha=0.25)
         title = style["title"]
-        if title.strip() and style.get("show_energy_range"):
+        if title.strip() and self.settings["show_energy_range"]:
             title += (f" ({context['energy_min_keV']:g}–"
                       f"{context['energy_max_keV']:g} keV)")
         ylabel = style["ylabel"]
-        if ylabel.strip() and style.get("show_bin_width"):
+        if ylabel.strip() and self.settings.get("show_bin_width"):
             width = {"timeline": ("timeline_bin_s", "s"),
                      "dt": ("dt_bin_width_ns", "ns"),
                      "energy": ("energy_bin_width_keV", "keV")}.get(self.kind)
@@ -121,4 +116,4 @@ class PlotPanel(QWidget):
         axis.set_title(title, fontweight="bold")
         axis.set_xlabel(style["xlabel"])
         axis.set_ylabel(ylabel)
-        self.canvas.draw_idle()
+        self.done()

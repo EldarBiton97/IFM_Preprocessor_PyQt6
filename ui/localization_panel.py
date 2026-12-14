@@ -3,11 +3,9 @@ from __future__ import annotations
 
 from pathlib import Path
 import numpy as np
-from matplotlib.figure import Figure
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox,
-    QCheckBox, QTabWidget, QPushButton, QPlainTextEdit, QFileDialog, QMessageBox,
-    QDialog, QDialogButtonBox, QFormLayout, QLineEdit)
+    QCheckBox, QTabWidget, QPushButton, QPlainTextEdit, QFileDialog, QMessageBox)
+from ui.plot_widget import PlotWidget
 from analysis.localization_diagnostics import (GROUPS, POPULATIONS, ALL, USABLE,
     COMPETING, REPEAT, EXTRA, TIE2, TIE3, TIE4, OVERFLOW, FRACTION)
 
@@ -27,7 +25,6 @@ class LocalizationPanel(QWidget):
         super().__init__(parent)
         self.audit = None
         self.data = None
-        self.labels = [list(v) for v in DEFAULT_LABELS]
         layout = QVBoxLayout(self)
         self.status = QLabel('Enable localization capture in the sidebar and reconstruct.')
         self.status.setWordWrap(True)
@@ -39,7 +36,7 @@ class LocalizationPanel(QWidget):
         row.addWidget(QLabel('Threshold (keV):'))
         self.threshold = QComboBox(); row.addWidget(self.threshold)
         row.addStretch(1)
-        self.settings = QPushButton('Edit plot labels…'); row.addWidget(self.settings)
+
         self.save = QPushButton('Save localization JSON…'); row.addWidget(self.save)
         layout.addLayout(row)
         groups = QHBoxLayout(); groups.addWidget(QLabel('Curves:'))
@@ -49,19 +46,17 @@ class LocalizationPanel(QWidget):
             cb.toggled.connect(self.redraw)
         groups.addStretch(1); layout.addLayout(groups)
         self.tabs = QTabWidget(); layout.addWidget(self.tabs, 1)
-        self.figures, self.canvases = [], []
+        self.plots = []
         for title in PLOTS:
-            page = QWidget(); v = QVBoxLayout(page)
-            fig = Figure(figsize=(9, 6), constrained_layout=True, dpi=100)
-            canvas = FigureCanvasQTAgg(fig)
-            v.addWidget(NavigationToolbar2QT(canvas, page)); v.addWidget(canvas, 1)
-            self.figures.append(fig); self.canvases.append(canvas); self.tabs.addTab(page, title)
+            plot = PlotWidget((9, 6), redraw=self.redraw)
+            self.plots.append(plot)
+            self.tabs.addTab(plot, title)
         self.notes = QPlainTextEdit(); self.notes.setReadOnly(True); self.tabs.addTab(self.notes, 'Summary / guide')
         self.population.currentIndexChanged.connect(self.redraw)
         self.threshold.currentIndexChanged.connect(self.redraw)
         self.log.toggled.connect(self.redraw)
         self.tabs.currentChanged.connect(self.redraw)
-        self.settings.clicked.connect(self.edit_labels); self.save.clicked.connect(self.save_report)
+        self.save.clicked.connect(self.save_report)
         self.set_data(None)
 
     def set_data(self, data):
@@ -96,10 +91,11 @@ class LocalizationPanel(QWidget):
         if k == len(PLOTS):
             self.render_summary(); return
         if k < 0: return
-        fig = self.figures[k]; fig.clear(); ax = fig.add_subplot(111)
+        plot = self.plots[k]
+        ax = plot.axes(1, 1)[0]
         if self.audit is None:
             ax.text(.5,.5,'No localization diagnostics captured',ha='center',va='center',transform=ax.transAxes)
-            ax.set_axis_off(); self.canvases[k].draw_idle(); return
+            ax.set_axis_off(); plot.done(); return
         p = self.population.currentIndex(); c = self.audit.config
         totals, near, margins, fractions, maps = self.audit.state
         selected = [i for i, cb in enumerate(self.checks) if cb.isChecked()]
@@ -133,7 +129,7 @@ class LocalizationPanel(QWidget):
             norm = LogNorm(vmin=1,vmax=max(2,int(image.max()))) if self.log.isChecked() and image.max()>0 else None
             values = np.ma.masked_equal(image,0) if norm else image
             im = ax.imshow(values,origin='lower',interpolation='nearest',aspect='equal',cmap='viridis',norm=norm)
-            fig.colorbar(im,ax=ax,label='Ambiguous cluster count')
+            plot.fig.colorbar(im,ax=ax,label='Ambiguous cluster count')
             ax.axvline(255.5,color='grey',ls='--',lw=.8)
             ax.text(.01,.98,f'All hit-count groups; ≤ {c.map_threshold_keV:g} keV; nominal positions',
                     transform=ax.transAxes,va='top',fontsize=9,bbox=dict(facecolor='white',alpha=.85,edgecolor='none'))
@@ -150,9 +146,9 @@ class LocalizationPanel(QWidget):
             ax.set_yscale('log')
         if legend: ax.legend(fontsize=9,loc='best')
         if k != 3: ax.grid(alpha=.2)
-        title,xlabel,ylabel = self.labels[k]
+        title,xlabel,ylabel = DEFAULT_LABELS[k]
         ax.set(title=title,xlabel=xlabel,ylabel=ylabel)
-        self.canvases[k].draw_idle()
+        plot.done()
 
     def render_summary(self):
         if self.audit is None:
@@ -173,16 +169,6 @@ class LocalizationPanel(QWidget):
                   'Thresholds, capture bin widths and map threshold are set before reconstruction. Change them and reconstruct again. Curve visibility, selected population, bar threshold and log display are live controls. The map combines all hit-count groups at its captured threshold.']
         self.notes.setPlainText('\n'.join(lines))
 
-    def edit_labels(self):
-        k = self.tabs.currentIndex()
-        if k >= len(PLOTS): return
-        dialog = QDialog(self); dialog.setWindowTitle(PLOTS[k]+' labels'); form = QFormLayout(dialog)
-        entries = [QLineEdit(v) for v in self.labels[k]]
-        for label,entry in zip(('Title','X label','Y label'),entries): form.addRow(label,entry)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(dialog.accept); buttons.rejected.connect(dialog.reject); form.addRow(buttons)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            self.labels[k] = [v.text().replace(r'\n','\n') for v in entries]; self.redraw()
 
     def save_report(self):
         if self.audit is None: return

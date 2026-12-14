@@ -23,7 +23,7 @@ def draw_exact_energy(axis, qc, context, shown_curves, log_counts=False):
         label = 'Total' + (f' (peak {peak:.1f} keV)' if peak is not None else '')
         counts = qc['energy_counts']
         positive |= bool(np.any(counts > 0))
-        axis.step(centers, counts, where='mid', color='#1f618d', linewidth=1.8, label=label)
+        axis.step(centers, counts, where='mid', color='#1f618d', linewidth=1.8, label=label, gid='total')
         lines += 1
     for row in exact['rows']:
         size = row['size']
@@ -35,7 +35,7 @@ def draw_exact_energy(axis, qc, context, shown_curves, log_counts=False):
         positive |= bool(np.any(counts > 0))
         color, linestyle = curve_style(size)
         axis.step(centers, counts, where='mid', linewidth=1.1, color=color, linestyle=linestyle,
-                  label=f'{size} hit{"s" if size != 1 else ""} (n={row["selected_count"]:,})')
+                  gid=f'size-{size}', label=f'{size} hit{"s" if size != 1 else ""} (n={row["selected_count"]:,})')
         lines += 1
     axis.set_xlim(context['energy_min_keV'], context['energy_max_keV'])
     if log_counts and positive:

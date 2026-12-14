@@ -1,16 +1,15 @@
 """Phase 7 UI: centered aperture sensitivity without modifying production ROIs."""
 from pathlib import Path
 import numpy as np
-from matplotlib.figure import Figure
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.patches import Rectangle
 from PyQt6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QFormLayout,QLabel,QComboBox,QLineEdit,QCheckBox,
-    QPushButton,QPlainTextEdit,QTabWidget,QFileDialog,QMessageBox,QDialog,QDialogButtonBox)
+    QPushButton,QPlainTextEdit,QTabWidget,QFileDialog,QMessageBox)
+from ui.plot_widget import PlotWidget
 from analysis.roi_size_sensitivity import ROISizeConfig,roi_size_report,save_report,SCOPES
 
 class ROISizePanel(QWidget):
     def __init__(self,runner,parent=None):
-        super().__init__(parent); self.runner=runner; self.data=None; self.context=None; self.rois=None; self.report=None; self.busy=False; self.labels={}
+        super().__init__(parent); self.runner=runner; self.data=None; self.context=None; self.rois=None; self.report=None; self.busy=False
         v=QVBoxLayout(self); self.status=QLabel(); self.status.setWordWrap(True); v.addWidget(self.status)
         row=QHBoxLayout(); self.acq=QComboBox(); self.acq.addItem('All acquisitions',None); row.addWidget(self.acq)
         self.layout_choice=QComboBox(); self.layout_choice.addItems(('Object-out ROI layout','Object-in ROI layout')); row.addWidget(self.layout_choice); v.addLayout(row)
@@ -24,12 +23,12 @@ class ROISizePanel(QWidget):
         v.addLayout(f)
         row=QHBoxLayout(); self.run=QPushButton('Run centered ROI sweep…'); self.run.clicked.connect(self.calculate); row.addWidget(self.run)
         self.save=QPushButton('Save aggregate JSON…'); self.save.clicked.connect(self.export); row.addWidget(self.save)
-        self.edit=QPushButton('Edit plot labels…'); self.edit.clicked.connect(self.edit_labels); row.addWidget(self.edit); v.addLayout(row)
+        v.addLayout(row)
         row=QHBoxLayout(); self.population=QComboBox(); self.population.addItems(('All reconstructed clusters','Current export selection')); self.population.setCurrentIndex(1); row.addWidget(self.population)
         self.kind=QComboBox(); self.kind.addItems(('Photon count','Relative photon count','Boundary ambiguity (%)','Count sensitivity interval','Detected rate (Hz)','Energy spectra','Occupancy vs aperture size','Occupancy vs integration window','ROI layout')); row.addWidget(self.kind); v.addLayout(row)
         row=QHBoxLayout(); self.scope=QComboBox(); self.scope.addItems((*SCOPES[:-1],'Selected port union')); self.scope.setCurrentIndex(6); row.addWidget(self.scope)
         row.addWidget(QLabel('Margin')); self.margin=QComboBox(); row.addWidget(self.margin); row.addWidget(QLabel('Window')); self.width=QComboBox(); row.addWidget(self.width); self.log=QCheckBox('Log y'); row.addWidget(self.log); v.addLayout(row)
-        self.tabs=QTabWidget(); v.addWidget(self.tabs,1); page=QWidget(); pv=QVBoxLayout(page); self.fig=Figure(figsize=(9,5),constrained_layout=True); self.canvas=FigureCanvasQTAgg(self.fig); pv.addWidget(NavigationToolbar2QT(self.canvas,page)); pv.addWidget(self.canvas,1); self.tabs.addTab(page,'Plots')
+        self.tabs=QTabWidget(); v.addWidget(self.tabs,1); self.plot = PlotWidget((9, 5), redraw=self.draw); self.tabs.addTab(self.plot,'Plots')
         self.summary=QPlainTextEdit(); self.summary.setReadOnly(True); self.tabs.addTab(self.summary,'Counts and occupancy')
         guide=QPlainTextEdit(); guide.setReadOnly(True); guide.setPlainText('Phase 7 compares even-sided squares centered exactly on the selected nominal 4 × 4 ROIs. The nominal size is always included. No clipping, overlap or crossing of the original chip is allowed. The chosen object-in/out layout is analyzed independently. All defined ports are reported, and the checked ports define the union (no double counting).\n\nThis test reruns the unchanged nominal reconstruction with the existing boundary observer for each size and acquisition. All nine event arrays must agree. Original data and calibration must remain available. The HDF5 export is not modified. Start with one acquisition to assess cost.\n\nBoundary ambiguity and count intervals are per port, not the union. Ambiguity percentages use usable clusters touching that port as denominator. Unusable energies are held fixed in count intervals. Rates count events within known half-open active exposure. Occupancy uses nominal membership and complete nonoverlapping bins per acquisition. Missing exposure is omitted from rates and occupancy; count/spectrum populations remain available. All includes invalid-energy clusters in counts; spectra require valid energy. Export uses current preview cuts.\n\nChanging aperture size selects a different physical population and may change signal flux or background. This sensitivity test is not proof of localization accuracy or photon-number resolution.'); self.tabs.addTab(guide,'Guide')
         self.acq.currentIndexChanged.connect(self.invalidate); self.layout_choice.currentIndexChanged.connect(self.layout_changed)
@@ -56,7 +55,7 @@ class ROISizePanel(QWidget):
         self.refresh()
     def refresh(self):
         ready=self.data is not None and self.context is not None and self.rois is not None
-        self.run.setEnabled(ready and not self.busy); self.save.setEnabled(self.report is not None and not self.busy); self.edit.setEnabled(self.report is not None)
+        self.run.setEnabled(ready and not self.busy); self.save.setEnabled(self.report is not None and not self.busy)
         msg='Load port ROIs, reconstruct photons and update preview cuts first.'
         if ready:
             c=self.context; msg=f'Fixed reconstruction {self.data.charge_window_ns:g} ns / {self.data.maximum_span_ns:g} ns. Export cuts {c["start_s"]:.12g}–{c["end_s"]:.12g} s; {c["energy_min_keV"]:g}–{c["energy_max_keV"]:g} keV. Reruns raw reconstruction for each size; no production change.'
@@ -96,8 +95,9 @@ class ROISizePanel(QWidget):
             lines+=r['notes']
         self.summary.setPlainText('\n'.join(lines)); self.draw()
     def draw(self,*_):
-        self.fig.clear(); ax=self.fig.add_subplot(111); r=self.report
-        if not r: ax.text(.5,.5,'Run an ROI size sweep to display results.',ha='center',va='center',transform=ax.transAxes); ax.set_axis_off(); self.canvas.draw_idle(); return
+        self.plot.select_view(self.kind.currentIndex())
+        ax = self.plot.axes(1, 1)[0]; r=self.report
+        if not r: ax.text(.5,.5,'Run an ROI size sweep to display results.',ha='center',va='center',transform=ax.transAxes); ax.set_axis_off(); self.plot.done(); return
         k=self.kind.currentIndex(); name=('all','export')[self.population.currentIndex()]; label=SCOPES[self.scope.currentIndex()]; sizes=[q['size'] for q in r['results']]; rows=[q['populations'][name]['scopes'][label] for q in r['results']]; xlabel='Square aperture side (pixels)'; ylabel='Count'; eps=self.margin.currentData(); w=self.width.currentData(); num=lambda x:np.nan if x is None else x
         amb=[next((a for a in (s['boundary_ambiguity'] or []) if a['margin_keV']==eps),None) if s else None for s in rows]
         if k==8:
@@ -127,12 +127,7 @@ class ROISizePanel(QWidget):
         if k not in (5,7,8): ax.axvline(4,color='gray',ls=':',label='Nominal size'); ax.set_xticks(sizes)
         if ax.get_legend_handles_labels()[0]: ax.legend(fontsize=8)
         if self.log.isChecked() and k!=8:ax.set_yscale('log',nonpositive='mask')
-        ax.set(title=self.labels.get(k,(self.kind.currentText()+' — '+label,xlabel,ylabel))[0],xlabel=self.labels.get(k,('',xlabel,ylabel))[1],ylabel=self.labels.get(k,('',xlabel,ylabel))[2]); ax.grid(alpha=.2); self.canvas.draw_idle()
-    def edit_labels(self):
-        k=self.kind.currentIndex(); ax=self.fig.axes[0]; d=QDialog(self); f=QFormLayout(d); es=[QLineEdit(v) for v in (ax.get_title(),ax.get_xlabel(),ax.get_ylabel())]
-        for label,w in zip(('Title','x label','y label'),es):f.addRow(label,w)
-        b=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel); b.accepted.connect(d.accept); b.rejected.connect(d.reject); f.addRow(b)
-        if d.exec():self.labels[k]=tuple(w.text() for w in es); self.draw()
+        ax.set(title=self.kind.currentText()+' — '+label,xlabel=xlabel,ylabel=ylabel); ax.grid(alpha=.2); self.plot.done()
     def export(self):
         if not self.report:return
         path,_=QFileDialog.getSaveFileName(self,'Save aggregate report','roi_size_sensitivity.json','JSON (*.json)')

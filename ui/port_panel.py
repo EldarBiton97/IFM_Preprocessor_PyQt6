@@ -2,13 +2,12 @@
 from __future__ import annotations
 from pathlib import Path
 import numpy as np
-from matplotlib.figure import Figure
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.patches import Rectangle
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox,
     QTabWidget, QPushButton, QPlainTextEdit, QFileDialog, QMessageBox, QTableWidget,
-    QTableWidgetItem, QHeaderView, QDialog, QDialogButtonBox, QFormLayout, QLineEdit, QCheckBox)
+    QTableWidgetItem, QHeaderView, QCheckBox)
 from PyQt6.QtCore import Qt
+from ui.plot_widget import PlotWidget
 from analysis.localization_diagnostics import GROUPS, POPULATIONS, ALL, USABLE
 from analysis.port_diagnostics import SETS
 
@@ -23,7 +22,6 @@ class PortPanel(QWidget):
         self.data = self.audit = self.ports = None
         self.pending_rois = None
         self.context = None
-        self.labels = [list(v) for v in LABELS]
         layout = QVBoxLayout(self)
         self.status = QLabel(); self.status.setWordWrap(True); layout.addWidget(self.status)
         row = QHBoxLayout()
@@ -38,7 +36,7 @@ class PortPanel(QWidget):
         self.log = QCheckBox('Log counts'); row.addWidget(self.log)
         self.fraction = QCheckBox('% usable touching'); row.addWidget(self.fraction)
         row.addStretch(1)
-        self.settings = QPushButton('Edit plot labels…'); row.addWidget(self.settings)
+
         self.save = QPushButton('Save port diagnostics JSON…'); row.addWidget(self.save)
         layout.addLayout(row)
         filters = QHBoxLayout(); filters.addWidget(QLabel('Plot ports:')); self.port_checks=[]
@@ -51,15 +49,15 @@ class PortPanel(QWidget):
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.tabs.addTab(self.table,'Boundary ambiguity table')
-        self.figures=[]; self.canvases=[]
+        self.plots = []
         for name in ('Ambiguity vs margin','Detector ROI layout'):
-            page=QWidget(); v=QVBoxLayout(page); fig=Figure(figsize=(9,6), constrained_layout=True)
-            canvas=FigureCanvasQTAgg(fig); v.addWidget(NavigationToolbar2QT(canvas,page)); v.addWidget(canvas,1)
-            self.figures.append(fig); self.canvases.append(canvas); self.tabs.addTab(page,name)
+            plot = PlotWidget((9, 6), redraw=self.redraw)
+            self.plots.append(plot)
+            self.tabs.addTab(plot, name)
         self.notes=QPlainTextEdit(); self.notes.setReadOnly(True); self.tabs.addTab(self.notes,'Summary / guide')
         for w in (self.population,self.layout_choice,self.group,self.acquisition,self.threshold): w.currentIndexChanged.connect(self.redraw)
         for w in (self.log,self.fraction): w.toggled.connect(self.redraw)
-        self.tabs.currentChanged.connect(self.redraw); self.save.clicked.connect(self.save_report); self.settings.clicked.connect(self.edit_labels)
+        self.tabs.currentChanged.connect(self.redraw); self.save.clicked.connect(self.save_report)
         self.set_data(None)
 
     def set_pending_rois(self, rois):
@@ -145,7 +143,8 @@ class PortPanel(QWidget):
                         lines.append(f"Port {row['port']}: bounds {row['bounds']}, nominal {row['nominal_inside']:,}, exact boundary ties {row['exact_boundary_ties']:,}, ambiguous {row['boundary_ambiguities']:,}, unusable nominal {row['unclassified_nominal_inside']:,}.")
                     else: lines.append(f"Port {row['port']}: undefined.")
             self.notes.setPlainText('\n'.join(lines)); return
-        fig=self.figures[tab-1]; fig.clear(); ax=fig.add_subplot(111)
+        plot = self.plots[tab-1]
+        ax = plot.axes(1, 1)[0]
         chosen=[i for i,c in enumerate(self.port_checks) if c.isChecked()]
         if tab==1 and has:
             legend=False
@@ -160,9 +159,9 @@ class PortPanel(QWidget):
                     ax.plot(self.ports.thresholds,values,'o-',label=f'Port {i+1}'); legend=True
             if self.log.isChecked() and any(np.any(np.asarray(line.get_ydata())>0) for line in ax.lines): ax.set_yscale('log')
             if legend: ax.legend()
-            ax.grid(alpha=.2); ax.set(title=self.labels[0][0],xlabel=self.labels[0][1],ylabel='% usable touching' if self.fraction.isChecked() else self.labels[0][2])
+            ax.grid(alpha=.2); ax.set(title=LABELS[0][0],xlabel=LABELS[0][1],ylabel='% usable touching' if self.fraction.isChecked() else LABELS[0][2])
         elif tab==2 and rois is not None:
-            ax.set(xlim=(-.5,511.5),ylim=(-.5,255.5),aspect='equal',title=self.labels[1][0],xlabel=self.labels[1][1],ylabel=self.labels[1][2])
+            ax.set(xlim=(-.5,511.5),ylim=(-.5,255.5),aspect='equal',title=LABELS[1][0],xlabel=LABELS[1][1],ylabel=LABELS[1][2])
             ax.axvline(255.5,color='grey',ls='--',lw=1)
             for i,bounds in enumerate(rois.sets[s]):
                 if bounds is None or i not in chosen: continue
@@ -173,17 +172,8 @@ class PortPanel(QWidget):
             ax.grid(alpha=.13)
         else:
             ax.text(.5,.5,'No port diagnostics captured',ha='center',va='center',transform=ax.transAxes); ax.set_axis_off()
-        self.canvases[tab-1].draw_idle()
+        plot.done()
 
-    def edit_labels(self):
-        d=QDialog(self); d.setWindowTitle('Port diagnostic plot labels'); f=QFormLayout(d); widgets=[]
-        for i,labels in enumerate(self.labels):
-            for name,value in zip(('Title','X label','Y label'),labels):
-                e=QLineEdit(value); f.addRow(f'Plot {i+1} {name}',e); widgets.append(e)
-        b=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel)
-        b.accepted.connect(d.accept); b.rejected.connect(d.reject); f.addRow(b)
-        if d.exec()==QDialog.DialogCode.Accepted:
-            self.labels=[[w.text() for w in widgets[i:i+3]] for i in (0,3)]; self.redraw()
 
     def save_report(self):
         if self.ports is None: return

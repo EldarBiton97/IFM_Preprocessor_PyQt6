@@ -2,12 +2,11 @@
 from __future__ import annotations
 import math
 from pathlib import Path
-from matplotlib.figure import Figure
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QFormLayout,QLabel,QLineEdit,
     QCheckBox,QComboBox,QPushButton,QListWidget,QListWidgetItem,QPlainTextEdit,QTabWidget,
     QMessageBox,QSplitter,QScrollArea)
+from ui.plot_widget import PlotWidget
 from analysis.spatial_spectra import (Region, parse_pixels, union_region, spatial_spectra, MAX_REGIONS)
 from ui.spatial_spectrum_plot import draw_spatial_spectra, draw_region_map
 
@@ -58,19 +57,18 @@ class SpatialSpectrumPanel(QWidget):
         row=QHBoxLayout(); all_sizes=QPushButton('All sizes'); none=QPushButton('Clear sizes')
         all_sizes.clicked.connect(lambda:self.check_sizes(True)); none.clicked.connect(lambda:self.check_sizes(False)); row.addWidget(all_sizes); row.addWidget(none); v.addLayout(row); v.addStretch()
         self.tabs=QTabWidget(); split.addWidget(self.tabs); split.setSizes([370,750]); split.setStretchFactor(1,1)
-        self.map_fig=Figure(constrained_layout=True); self.map_canvas=FigureCanvasQTAgg(self.map_fig)
-        self.map_toolbar=NavigationToolbar2QT(self.map_canvas,self)
-        map_page=QWidget(); mv=QVBoxLayout(map_page); mv.addWidget(self.map_toolbar); mv.addWidget(self.map_canvas,1)
-        self.tabs.addTab(map_page,'Detector / ROI map'); self.map_canvas.mpl_connect('button_press_event',self.map_click)
-        self.fig=Figure(constrained_layout=True); self.canvas=FigureCanvasQTAgg(self.fig)
-        page=QWidget(); pv=QVBoxLayout(page); pv.addWidget(NavigationToolbar2QT(self.canvas,self)); pv.addWidget(self.canvas,1); self.tabs.addTab(page,'Spectra')
+        self.map_plot = PlotWidget(redraw=self.draw_map)
+        self.tabs.addTab(self.map_plot, 'Detector / ROI map')
+        self.map_plot.canvas.mpl_connect('button_press_event', self.map_click)
+        self.spectrum_plot = PlotWidget(redraw=self.draw_spectrum)
+        self.tabs.addTab(self.spectrum_plot, 'Spectra')
         self.summary=QPlainTextEdit(); self.summary.setReadOnly(True); self.tabs.addTab(self.summary,'Counts / rarity')
         self.draw_map(); self.invalidate()
 
     def reset_corner(self,*_): self.corner=None
 
     def map_click(self,event):
-        if self.busy or self.pick.currentIndex()==0 or event.inaxes!=self.map_ax or event.button!=1 or self.map_toolbar.mode: return
+        if self.busy or self.pick.currentIndex()==0 or event.inaxes!=self.map_ax or event.button!=1 or self.map_plot.toolbar.mode: return
         if event.xdata is None or event.ydata is None: return
         x,y=math.floor(event.xdata+.5),math.floor(event.ydata+.5)
         if not(0<=x<512 and 0<=y<256): return
@@ -183,9 +181,11 @@ class SpatialSpectrumPanel(QWidget):
     @staticmethod
     def checked(widget): return {widget.item(i).data(Qt.ItemDataRole.UserRole) for i in range(widget.count()) if widget.item(i).checkState()==Qt.CheckState.Checked}
     def draw_spectrum(self,*_):
-        self.fig.clear(); ax=self.fig.add_subplot(111)
+        ax = self.spectrum_plot.axes(1, 1)[0]
         if self.report is None: ax.text(.5,.5,'Add regions and calculate spectra',transform=ax.transAxes,ha='center'); ax.set_axis_off()
         else: draw_spatial_spectra(ax,self.report,self.checked(self.region_list),self.checked(self.size_list),self.total.isChecked(),self.log.isChecked(),self.normalize.isChecked())
-        self.canvas.draw_idle()
+        self.spectrum_plot.done()
     def draw_map(self):
-        self.map_fig.clear(); self.map_ax=self.map_fig.add_subplot(111); draw_region_map(self.map_ax,self.hit_map,self.regions); self.map_canvas.draw_idle()
+        self.map_ax = self.map_plot.axes(1, 1)[0]
+        draw_region_map(self.map_ax, self.hit_map, self.regions)
+        self.map_plot.done()

@@ -428,7 +428,7 @@ def export_photon_timing_report(output_path, data):
     return str(output_path)
 
 
-def photon_timing_figure(data, population=0):
+def photon_timing_figure(data, population=0, *, figure=None, axes=None):
     """Standalone Figure, also usable with Agg for headless validation."""
     from matplotlib.colors import LogNorm
     if population not in (0, 1):
@@ -443,8 +443,9 @@ def photon_timing_figure(data, population=0):
     dedges = np.arange(-k - 0.5, k + 1.5) * step
     scenters = np.arange(k + 1) * step
     edges = np.asarray(config.energy_edges_keV)
-    fig = Figure(figsize=(13, 9), constrained_layout=True)
-    axes = fig.subplots(3, 2).ravel()
+    fig = figure if figure is not None else Figure(figsize=(13, 9), constrained_layout=True)
+    if axes is None:
+        axes = fig.subplots(3, 2).ravel()
     title = "Before energy selection" if population == 0 else "After energy selection"
     fig.suptitle(f"Photon Timing Diagnostics - {title}\n"
         f"t = {config.start_s:g} to {config.end_s:g} s; energy selection {config.energy_min_keV:g}-{config.energy_max_keV:g} keV; relative timing only")

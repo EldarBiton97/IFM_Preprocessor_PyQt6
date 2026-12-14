@@ -1,15 +1,14 @@
 """Phase 5 window-sweep controls; no production data modifications."""
 from pathlib import Path
 import numpy as np
-from matplotlib.figure import Figure
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from PyQt6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QFormLayout,QLabel,QComboBox,QLineEdit,QCheckBox,
-    QPushButton,QPlainTextEdit,QTabWidget,QFileDialog,QMessageBox,QDialog,QDialogButtonBox)
+    QPushButton,QPlainTextEdit,QTabWidget,QFileDialog,QMessageBox)
+from ui.plot_widget import PlotWidget
 from analysis.window_sensitivity import SweepConfig,sweep_report,save_report,GROUPS
 
 class WindowSweepPanel(QWidget):
     def __init__(self,runner,parent=None):
-        super().__init__(parent); self.runner=runner; self.data=None; self.context=None; self.rois=None; self.report=None; self.busy=False; self.labels={}
+        super().__init__(parent); self.runner=runner; self.data=None; self.context=None; self.rois=None; self.report=None; self.busy=False
         v=QVBoxLayout(self); self.status=QLabel(); self.status.setWordWrap(True); v.addWidget(self.status)
         row=QHBoxLayout(); self.acq=QComboBox(); self.acq.addItem('All acquisitions',None); row.addWidget(self.acq)
         self.layout_choice=QComboBox(); self.layout_choice.addItems(('Object-out ROI layout','Object-in ROI layout')); row.addWidget(self.layout_choice); v.addLayout(row)
@@ -23,7 +22,7 @@ class WindowSweepPanel(QWidget):
         v.addLayout(f)
         row=QHBoxLayout(); self.run=QPushButton('Run reconstruction window sweep…'); self.run.clicked.connect(self.calculate); row.addWidget(self.run)
         self.save=QPushButton('Save aggregate JSON…'); self.save.clicked.connect(self.export); row.addWidget(self.save)
-        b=QPushButton('Edit plot labels…'); b.clicked.connect(self.edit_labels); row.addWidget(b); v.addLayout(row)
+        v.addLayout(row)
         row=QHBoxLayout(); self.population=QComboBox(); self.population.addItems(('All reconstructed clusters','Current export selection')); row.addWidget(self.population)
         self.kind=QComboBox(); self.kind.addItems(('Relative photon count','Cluster-size distribution','Energy spectra','High-energy fraction','Port photon counts','Conditional occupancy vs link window','Conditional occupancy vs integration window')); row.addWidget(self.kind)
         self.scope=QComboBox(); self.scope.addItems(('Detector','Selected port union')); row.addWidget(self.scope)
@@ -32,7 +31,7 @@ class WindowSweepPanel(QWidget):
         for g in GROUPS:
             cb=QCheckBox(g+' hits'); cb.setChecked(True); self.curves.append(cb); row.addWidget(cb); cb.toggled.connect(self.draw)
         row.addStretch(); v.addLayout(row)
-        self.tabs=QTabWidget(); v.addWidget(self.tabs,1); page=QWidget(); pv=QVBoxLayout(page); self.fig=Figure(figsize=(9,5),constrained_layout=True); self.canvas=FigureCanvasQTAgg(self.fig); pv.addWidget(NavigationToolbar2QT(self.canvas,page)); pv.addWidget(self.canvas,1); self.tabs.addTab(page,'Plots')
+        self.tabs=QTabWidget(); v.addWidget(self.tabs,1); self.plot = PlotWidget((9, 5), redraw=self.draw); self.tabs.addTab(self.plot,'Plots')
         self.summary=QPlainTextEdit(); self.summary.setReadOnly(True); self.tabs.addTab(self.summary,'Counts and occupancy')
         guide=QPlainTextEdit(); guide.setReadOnly(True); guide.setPlainText('Phase 5 is an optional expensive test. Each raw acquisition is reread once; the existing calibration and clustering wrapper is executed for each requested link window (nominal always included), with maximum span fixed. Alternative clusters are discarded after aggregation. No HDF5 files are written. Nominal reruns must match all nine production arrays. The original raw acquisition files and calibration XML must remain accessible.\n\nAll counts include clusters with failed energies; spectra and high-energy populations require valid energy. Export counts use the captured preview cuts exactly. High-energy flags are not proof of merging. Occupancy uses full, nonoverlapping half-open bins separately per acquisition; unknown configured exposure is omitted only from occupancy. Layouts are alternatives; select a union of defined ports for occupancy. Counts include partial-bin events; occupancy does not.\n\nA plateau is evidence of robustness to this sweep, not proof of correct reconstruction. Short windows may split clusters and long windows may merge independent events; the fixed span can constrain both. No automatic window selection or change to nominal output.'); self.tabs.addTab(guide,'Guide')
         self.acq.currentIndexChanged.connect(self.invalidate); self.layout_choice.currentIndexChanged.connect(self.layout_changed)
@@ -100,8 +99,9 @@ class WindowSweepPanel(QWidget):
             lines+=r['notes']
         self.summary.setPlainText('\n'.join(lines)); self.draw()
     def draw(self,*_):
-        self.fig.clear(); ax=self.fig.add_subplot(111); r=self.report
-        if not r: ax.text(.5,.5,'Run a sweep to display results.',ha='center',va='center',transform=ax.transAxes); ax.set_axis_off(); self.canvas.draw_idle(); return
+        self.plot.select_view(self.kind.currentIndex())
+        ax = self.plot.axes(1, 1)[0]; r=self.report
+        if not r: ax.text(.5,.5,'Run a sweep to display results.',ha='center',va='center',transform=ax.transAxes); ax.set_axis_off(); self.plot.done(); return
         ws=[q['link_window_ns'] for q in r['results']]; p=[q['populations'][('all','export')[self.population.currentIndex()]] for q in r['results']]; k=self.kind.currentIndex(); xlabel='Charge-sharing window (ns)'; ylabel='Counts'; scope=('detector','port_union')[self.scope.currentIndex()]
         num=lambda x:np.nan if x is None else x
         if k==0: ax.plot(ws,[num(q['relative_count_percent']) for q in p],'o-'); ylabel='Count relative to nominal (%)'
@@ -129,12 +129,7 @@ class WindowSweepPanel(QWidget):
         if ax.get_legend_handles_labels()[0]: ax.legend(fontsize=8)
         if self.log.isChecked():
             ax.set_yscale('log',nonpositive='mask')
-        title,xlabel,ylabel=self.labels.get(k,(self.kind.currentText(),xlabel,ylabel)); ax.set(title=title,xlabel=xlabel,ylabel=ylabel); ax.grid(alpha=.2); self.canvas.draw_idle()
-    def edit_labels(self):
-        k=self.kind.currentIndex(); ax=self.fig.axes[0]; d=QDialog(self); f=QFormLayout(d); es=[QLineEdit(v) for v in (ax.get_title(),ax.get_xlabel(),ax.get_ylabel())]
-        for label,w in zip(('Title','x label','y label'),es):f.addRow(label,w)
-        b=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel); b.accepted.connect(d.accept); b.rejected.connect(d.reject); f.addRow(b)
-        if d.exec():self.labels[k]=tuple(w.text() for w in es); self.draw()
+        ax.set(title=self.kind.currentText(),xlabel=xlabel,ylabel=ylabel); ax.grid(alpha=.2); self.plot.done()
     def export(self):
         if not self.report:return
         path,_=QFileDialog.getSaveFileName(self,'Save aggregate report','charge_window_sensitivity.json','JSON (*.json)')
