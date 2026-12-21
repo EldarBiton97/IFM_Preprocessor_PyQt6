@@ -40,6 +40,7 @@ from analysis.port_diagnostics import load_port_rois
 from ui.port_panel import PortPanel
 from ui.occupancy_panel import OccupancyPanel
 from ui.pnr_panel import PNRPanel
+from ui.pair_panel import PairPanel
 from ui.window_sweep_panel import WindowSweepPanel
 from ui.dead_time_panel import DeadTimePanel
 from ui.roi_size_panel import ROISizePanel
@@ -52,11 +53,14 @@ from ui.plots import PlotPanel, default_plot_styles
 from ui.timing_window import PhotonTimingDialog
 from ui.workers import BackgroundTask
 
+DEFAULT_CALIBRATION_PATH = "/mnt/data/eldar/Eldar_IFM/AdvaPIX-D04-W0126-2.xml"
+
 
 class MainWindow(QMainWindow):
     """Select T3P files, reconstruct photons, inspect spectra, and export HDF5."""
 
-    def __init__(self, cpu_workers: int | None = None):
+    def __init__(self, cpu_workers: int | None = None,
+                 calibration_path: str | None = None):
         super().__init__()
         self.setWindowTitle("IFM Preprocessor — Timepix3 / PyQt6")
         self.resize(1540, 950)
@@ -77,9 +81,26 @@ class MainWindow(QMainWindow):
 
         self._build_ui(cpu_workers)
         self._apply_style()
-        self._set_summary("Choose T3P acquisitions and an XML calibration file, "
-                          "then run reconstruction. Acquisitions are processed "
-                          "in r-number order.")
+        if calibration_path is None:
+            if DEFAULT_CALIBRATION_PATH and Path(DEFAULT_CALIBRATION_PATH).is_file():
+                self._set_calibration_path(DEFAULT_CALIBRATION_PATH, invalidate=False)
+        elif calibration_path:
+            self._set_calibration_path(calibration_path, invalidate=False)
+
+        if self.calibration_path:
+            prefix = "Default calibration selected" if calibration_path is None else "Calibration selected"
+            self.statusBar().showMessage(
+                f"Ready — choose T3P acquisitions (calibration: {Path(self.calibration_path).name})"
+            )
+            self._set_summary(
+                f"{prefix}: {self.calibration_path}\n\n"
+                "Choose T3P acquisitions, then run reconstruction. Acquisitions are processed "
+                "in r-number order."
+            )
+        else:
+            self._set_summary("Choose T3P acquisitions and an XML calibration file, "
+                              "then run reconstruction. Acquisitions are processed "
+                              "in r-number order.")
 
     def _build_ui(self, cpu_workers):
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -270,8 +291,17 @@ class MainWindow(QMainWindow):
                 energy_split.setSizes([500, 230])
                 energy_split.setChildrenCollapsible(False)
                 self.plot_tabs.addTab(energy_split, title)
+            elif kind == "dt":
+                raw_tabs = QTabWidget()
+                raw_tabs.addTab(panel, "Stored · full detector, all times")
+                self.raw_pairs = PairPanel(self._run_in_background, raw=True)
+                raw_tabs.addTab(self.raw_pairs, "Spatial / time selection")
+                self.plot_tabs.addTab(raw_tabs, title)
             else:
                 self.plot_tabs.addTab(panel, title)
+        self.photon_pairs = PairPanel(self._run_in_background)
+        self.plot_tabs.addTab(self.photon_pairs, "Photon-Pair Timing and Resolution")
+        self.pair_panels = (self.raw_pairs, self.photon_pairs)
         self.spatial_spectrum_panel = SpatialSpectrumPanel(self._run_in_background, self)
         self.plot_tabs.addTab(self.spatial_spectrum_panel, "Spatial Energy Spectra")
         self.localization_panel = LocalizationPanel(self)
@@ -392,16 +422,23 @@ class MainWindow(QMainWindow):
             except Exception as exc:
                 self._show_error(str(exc))
 
+    def _set_calibration_path(self, path: str, *, invalidate: bool = True):
+        self.calibration_path = str(Path(path).resolve())
+        self.calibration_label.setText(f"Calibration: {Path(path).name}")
+        self.calibration_label.setToolTip(self.calibration_path)
+        if invalidate:
+            self._invalidate_reconstruction()
+
     def _choose_calibration(self):
+        start_path = self.calibration_path or (
+            DEFAULT_CALIBRATION_PATH if Path(DEFAULT_CALIBRATION_PATH).parent.is_dir() else ""
+        )
         path, _ = QFileDialog.getOpenFileName(
-            self, "Select detector calibration", self.calibration_path,
+            self, "Select detector calibration", start_path,
             "Detector XML calibration (*.xml);;All files (*)",
         )
         if path:
-            self.calibration_path = str(Path(path).resolve())
-            self.calibration_label.setText(f"Calibration: {Path(path).name}")
-            self.calibration_label.setToolTip(self.calibration_path)
-            self._invalidate_reconstruction()
+            self._set_calibration_path(path)
 
     def _choose_port_rois(self):
         path, _ = QFileDialog.getOpenFileName(self, "Load IFM port ROI definitions", "", "JSON (*.json);;All files (*)")
@@ -422,6 +459,8 @@ class MainWindow(QMainWindow):
         self.dead_time_panel.set_pending_rois(rois)
         self.roi_size_panel.set_pending_rois(rois)
         self.spatial_spectrum_panel.set_pending_rois(rois)
+        for pair_panel in self.pair_panels:
+            pair_panel.set_pending_rois(rois)
         self.statusBar().showMessage("ROI definitions loaded. Reconstruct to capture boundary diagnostics.")
 
     def _clear_port_rois(self):
@@ -435,6 +474,8 @@ class MainWindow(QMainWindow):
         self.dead_time_panel.set_pending_rois(None)
         self.roi_size_panel.set_pending_rois(None)
         self.spatial_spectrum_panel.set_pending_rois(None)
+        for pair_panel in self.pair_panels:
+            pair_panel.set_pending_rois(None)
 
     def _invalidate_reconstruction(self):
         self.processed_data = None
@@ -450,6 +491,8 @@ class MainWindow(QMainWindow):
         self.dead_time_panel.set_data(None)
         self.roi_size_panel.set_data(None)
         self.spatial_spectrum_panel.set_data(None)
+        for pair_panel in self.pair_panels:
+            pair_panel.set_data(None)
         self._set_busy(False)
 
     def _read_timing_config(self) -> PhotonTimingConfig:
@@ -581,6 +624,8 @@ class MainWindow(QMainWindow):
         self.dead_time_panel.set_data(data)
         self.roi_size_panel.set_data(data)
         self.spatial_spectrum_panel.set_data(data)
+        for pair_panel in self.pair_panels:
+            pair_panel.set_data(data)
         if len(data.toa_s) == 0:
             self._show_error("Reconstruction produced no photon events.")
             return
@@ -666,6 +711,8 @@ class MainWindow(QMainWindow):
         self.dead_time_panel.update_selection(self.plot_context)
         self.roi_size_panel.update_selection(self.plot_context)
         self.spatial_spectrum_panel.update_selection(self.plot_context, qc["hit_map"])
+        for pair_panel in self.pair_panels:
+            pair_panel.update_selection(self.plot_context)
         self._summarize_qc()
         self.statusBar().showMessage("QC plots updated — display curves can be changed freely")
 
@@ -851,7 +898,8 @@ class MainWindow(QMainWindow):
         data, rois = self.processed_data, self.port_rois
         completed = dict(port_occupancy=self.occupancy_panel.report,
             merging=self.pnr_panel.report, charge_window=self.window_sweep_panel.report,
-            dead_time=self.dead_time_panel.report, roi_size=self.roi_size_panel.report)
+            dead_time=self.dead_time_panel.report, roi_size=self.roi_size_panel.report,
+            raw_adjacent_pairs=self.raw_pairs.report, photon_pairs=self.photon_pairs.report)
 
         def work(progress):
             report = build_report(data, context, dataset_label=label, rois=rois,
@@ -908,6 +956,8 @@ class MainWindow(QMainWindow):
         self.dead_time_panel.set_busy(busy)
         self.roi_size_panel.set_busy(busy)
         self.spatial_spectrum_panel.set_busy(busy)
+        for pair_panel in self.pair_panels:
+            pair_panel.set_busy(busy)
         if busy:
             self.progress_bar.setRange(0, 0)
             self.progress_bar.show()

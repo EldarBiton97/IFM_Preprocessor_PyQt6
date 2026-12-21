@@ -108,6 +108,14 @@ def build_report(data, context, *, dataset_label='', rois=None, completed=None, 
         roi=r.get({3:'roi',4:'roi_definitions',5:'roi',6:'roi',7:'source_roi'}[phase])
         add(name,r,same_cuts(settings,cuts,time_only=phase==6),same_roi(roi,rois),
             scope='Raw time interval only; no energy cut' if phase==6 else 'See subreport acquisition, layout, port and population settings')
+    # Preserve the original snapshot when neither optional scan was run.
+    for name in ("raw_adjacent_pairs", "photon_pairs"):
+        r = completed.get(name)
+        if r is not None:
+            if r["schema"] != f"ifm.{name}" or r["calibration_sha256"] != data.calibration_sha256:
+                raise ValueError(f"Unexpected pair report for {name}.")
+            add(name, r, same_cuts(r["settings"], cuts, time_only=r["settings"]["population"] != "selected"),
+                same_roi(r["roi"], rois), scope=r["population"])
     return report
 
 

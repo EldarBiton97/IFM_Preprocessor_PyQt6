@@ -36,6 +36,17 @@ N_PIXELS = 2*CHIP_PIXELS
 NAMES = ('a', 'b', 'c', 't')
 UNITS = ('ToT counts/keV', 'ToT counts', 'ToT counts·keV', 'keV')
 COLORS = ('#2474ad', '#c47b20')
+DEFAULT_CALIBRATION_PATH = '/mnt/data/eldar/Eldar_IFM/AdvaPIX-D04-W0126-2.xml'
+
+
+def resolve_initial_xml(initial_xml=None, default_path=None):
+    """Return the startup XML path, falling back to the default calibration if present."""
+    if initial_xml is not None:
+        return str(initial_xml) if initial_xml else None
+    candidate = DEFAULT_CALIBRATION_PATH if default_path is None else default_path
+    if candidate and Path(candidate).is_file():
+        return str(candidate)
+    return None
 
 
 def load_xml(path):
@@ -717,7 +728,8 @@ def run_gui(initial_xml=None):
             self.flag_select.currentIndexChanged.connect(lambda _:self.draw_current())
             for w in (self.pixel,self.emax,self.inverse_max):w.valueChanged.connect(lambda _:self.draw_current())
             self.statusBar().showMessage('Open a calibration XML to begin.')
-            if initial_xml:self.load(initial_xml)
+            startup_xml=resolve_initial_xml(initial_xml)
+            if startup_xml:self.load(startup_xml)
 
         def port_key(self):
             return ('out','in')[self.port_state.currentIndex()]
@@ -860,7 +872,8 @@ def run_gui(initial_xml=None):
             w=QDoubleSpinBox();w.setDecimals(decimals);w.setRange(lo,hi);w.setValue(value);return w
 
         def open_file(self):
-            path,_=QFileDialog.getOpenFileName(self,'Calibration XML','','XML files (*.xml);;All files (*)')
+            start_path=self.meta['path'] if self.meta else (DEFAULT_CALIBRATION_PATH if Path(DEFAULT_CALIBRATION_PATH).parent.is_dir() else '')
+            path,_=QFileDialog.getOpenFileName(self,'Calibration XML',start_path,'XML files (*.xml);;All files (*)')
             if path:self.load(path)
 
         def load(self,path):

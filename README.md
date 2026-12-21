@@ -2,10 +2,10 @@
 
 **Complete user and technical reference manual**  
 Project: `IFM_Preprocessor_PyQt6`  
-Edition: final spatial-spectra release (all PNR diagnostics and exact cluster-size spectra)  
+Edition: port-resolved adjacent-hit and reconstructed photon-pair timing  
 Scope: two-chip AdvaPIX Timepix3 detector, trigger-free `.t3p` acquisitions, PyQt6 interface, HDF5 photon-event export.
 
-> This manual describes the actual implementation in `IFM_Preprocessor_PyQt6_final_spatial_spectra.zip`, not the order in which the software was developed. It supersedes the short project README. It is a reference for both first-time operators and researchers who need to reproduce and defend the reconstruction methodology. Code paths and UI labels are included so that numerical definitions can be traced to their implementation. All example counts or energies identified as examples are explanatory, not newly measured results.
+> This manual describes the current modular project. It is a reference for both first-time operators and researchers who need to reproduce and defend the reconstruction methodology. Code paths and UI labels are included so that numerical definitions can be traced to their implementation. All example counts or energies identified as examples are explanatory, not newly measured results.
 
 ## Contents
 
@@ -17,7 +17,7 @@ Scope: two-chip AdvaPIX Timepix3 detector, trigger-free `.t3p` acquisitions, PyQ
 6. [Dataset and selection summary](#6-dataset-and-selection-summary)
 7. [Energy spectrum](#7-energy-spectrum)
 8. [Photon timeline](#8-photon-timeline)
-9. [Adjacent-pixel time-walk](#9-adjacent-pixel-time-walk)
+9. [Adjacent-pixel time-walk](#9-adjacent-pixel-time-walk) and [Photon-Pair Timing and Resolution](#95-photon-pair-timing-and-resolution)
 10. [Detector image](#10-detector-image)
 11. [Photon Timing Diagnostics dialog](#11-photon-timing-diagnostics-dialog)
 12. [Spatial Energy Spectra](#12-spatial-energy-spectra)
@@ -339,7 +339,7 @@ Optional timing and localization observers run only after a cluster is finalized
 
 ## 5. Using the application and sidebar
 
-The main window consists of a scrollable left-hand control panel and a right-hand workspace with twelve main tabs. Drag the central splitter to allocate more space to either side. The tab bar has scroll buttons, so tabs that are not immediately visible are not necessarily missing. The photon-timing diagnostic viewer is a separate window opened from the sidebar rather than a thirteenth main tab.
+The main window consists of a scrollable left-hand control panel and a right-hand workspace with thirteen main tabs. Drag the central splitter to allocate more space to either side. The tab bar has scroll buttons, so tabs that are not immediately visible are not necessarily missing. The photon-timing diagnostic viewer is a separate window opened from the sidebar.
 
 ### 5.1 Workspace reference
 
@@ -347,8 +347,9 @@ The main window consists of a scrollable left-hand control panel and a right-han
 | --- | --- | --- |
 | Energy spectrum | Does the reconstructed energy distribution make sense, including rare cluster sizes? | Nominal reconstructed events, current QC cuts |
 | Photon timeline | Is the accepted count rate stable through the acquisition? | Nominal events, current QC cuts |
-| Adjacent-pixel time-walk | What time differences occur between adjacent raw hits; is the link window reasonable? | All processed raw neighboring pairs |
+| Adjacent-pixel time-walk | What time differences occur between adjacent raw hits; is the link window reasonable? | Stored all-hit distribution or raw pairs in selected regions and times |
 | Detector image | Where are accepted reconstructed photons localized? | Nominal events, current QC cuts |
+| Photon-Pair Timing and Resolution | Which short-delay pairs survive reconstruction in each spatial class? | Nominal clusters, refreshed time interval, optional energy selection and independent-arrival reference |
 | Spatial Energy Spectra | Are spectral shapes and cluster multiplicities different in particular pixels or ports? | Nominal representative positions; independent spectrum range |
 | Localization Diagnostics | How often do distinct pixels have competing maximum energies? | Optional captured constituent information |
 | IFM Port Diagnostics | Could localization ambiguity change port membership or port counts? | Optional captured constituents and ROI geometry |
@@ -402,7 +403,7 @@ A successful threshold fallback counts as usable in this logic. The main QC expo
 
 Click **Refresh all QC plots** after edits. The four ordinary QC plots are updated, the exact-size table is recomputed, and the current context is propagated to diagnostic tabs. The HDF5 and consolidated QA export actions read current sidebar fields even if the displayed preview has not been refreshed, so always refresh first to avoid comparing old plots with new export selections. Captured timing/localization data do not become recomputed by refreshing.
 
-Time and energy endpoints are inclusive for event selection, whereas histogram bins are conventionally left-closed/right-open except for the last energy bin. Plot energy and time-walk bin builders allow up to 10,000 bins; the final bin can be shorter if the requested width does not divide the range evenly. Timeline bins use the timeline's own histogram construction. Counts per bin are not automatically converted to counts per second or counts per keV. To compare spectra acquired with different bin widths, use compatible binning or normalize explicitly.
+Time and energy endpoints are inclusive for event selection, whereas histogram bins are conventionally left-closed/right-open except for the last energy bin. The main energy and stored time-walk plots allow up to 10,000 bins; the final bin can be shorter if the requested width does not divide the range evenly. Timeline bins use the timeline's own histogram construction. Counts per bin are not automatically converted to counts per second or counts per keV. To compare spectra acquired with different bin widths, use compatible binning or normalize explicitly.
 
 If neither timing nor localization capture is present, a newly reconstructed contiguous dataset uses the active-window end for the initial preview, and wall-clock mode uses recorded event endpoints. Subsequent ordinary preview bounds are clipped to the available plot bounds. When optional capture is enabled, its frozen time/energy cuts are retained. Enter your intended time interval before reconstruction if captured diagnostics must describe that exact selection.
 
@@ -463,6 +464,7 @@ Expensive operations use a shared background worker and status/progress messages
 | Source files, calibration, link window, max span, alignment, fallback | Reconstruct nominal photons. |
 | Timing/localization capture configuration or captured ROI geometry | Reconstruct to collect new observer data. |
 | Main preview cuts or bin widths | Refresh QC; captured observers remain tied to their old configuration. |
+| Pair delay bins, regions, acquisition, boundary or population | Calculate again on the relevant panel. Only the raw panel rereads files. |
 | Spatial spectrum region, range, bin width | Calculate spatial spectra again. |
 | Exact-size checkbox, visible plot curves, display log toggle | Redraw cached plot only. |
 | Occupancy port union, captured margin, phase, bin widths | Calculate sensitivity again; no raw rerun. |
@@ -621,6 +623,8 @@ Suggested usage: start with 1 s bins for a 300 s acquisition; zoom around anomal
 
 ### 9.1 Raw pair distribution
 
+**Stored · full detector, all times** retains the original view. For a restricted interval, port or longer delay use [Spatial / time selection](#94-spatial--time-selection).
+
 For every valid-geometry raw hit i in chronological order, the code considers subsequent hits j within 500 ns. It counts a pair if the hits are on the same chip, occupy distinct adjacent physical pixels (including diagonals), and have a nonnegative time difference `t_j − t_i`. This is a distribution of *all qualifying raw adjacent pairs* before classifying them as one photon or two. Each chronological pair is counted once; one hit can belong to multiple pairs. Same-pixel pairs and cross-chip pairs are excluded. The calculation is per acquisition, with the same reader clipping used for reconstruction. The stored distribution is pooled over the processed acquisitions and is independent of later photon time/energy cuts. It can include raw hits with unsuccessful energy calibration.
 
 The x-axis is nonnegative neighbor time difference (ns) from 0 to 500. The y-axis is adjacent pairs per bin, displayed logarithmically when there are positive counts. The program retains the legacy 2 ns counts and a fine grid of 1.5625 ns timing ticks. Changing `Time-walk bin (ns)` rebins those stored fine-grid counts (or the legacy histogram centers in the compatibility path), rather than rereading raw hits. Fine display bins cannot improve the intrinsic time digitization or physical resolution. Exact boundaries at a histogram edge may be affected by finite timestamp arithmetic.
@@ -643,6 +647,109 @@ The result is an estimate of a useful link window under the tail-floor approxima
 ### 9.3 How to use it scientifically
 
 Compare the active window with the location of the short-delay excess and long-delay tail. A short window may split valid late charge-sharing hits; a long window may admit additional accidental adjacent pairs. The **Charge Window Sensitivity** tab tests these effects by rerunning the actual algorithm. This is stronger than choosing a cutoff by visual inspection alone. The optional **Photon Timing Diagnostics** dialog provides information conditioned on completed clusters, and **Dead Time and Local Flux** studies *same*-pixel successive hits, a different population. Use all three when investigating timing and multiplicity. Never substitute the green knee value for the shortest usable photon-statistics bin.
+
+### 9.4 Spatial / time selection
+
+Bright pixels and weakly illuminated output ports can have very different pair backgrounds even when the detector-average rate is small. Raw neighbor pairs probe the recorded signals that could enter a charge-sharing link. A separate photon-pair measurement probes which distinct reconstructed events remain. Neither measurement relies on eligibility for a modeled dead-time loss estimate. These diagnostics make no change to reconstruction, selection, the recommendation, dead-time eligibility or HDF5.
+
+1. Reconstruct the intended files. Review clock warnings and the actual link window and maximum span in the summary. Set the sidebar time and energy ranges and click **Refresh all QC plots**. Both pair panels use the **last refreshed** time interval with inclusive endpoints for both members, in the aligned timeline. Choose all processed acquisitions or one file. Even for contiguous alignment the scan restarts at each file.
+2. For port comparisons load the existing IFM ROI JSON from the sidebar. It can be loaded after reconstruction for these scans. Choose **Object Out** or **Object In** to match the physical acquisition. Independent layouts require an explicit choice. Shared layouts have identical bounds. A layout selects coordinates, never files by name. Keep different physical configurations separate. A new layout or ROI file resets region checks.
+3. Open **Adjacent-pixel time-walk → Spatial / time selection**. Check **Entire detector**, individual ports, a preset union (P2 + 5, P2–6 or P1–6), or type `x0,x1,y0,y1` and click **Add ROI**. Section 3.5 gives the half-open coordinate convention. A preset appears only if all its ports exist. Use **Uncheck all** before selecting a restricted union. Repeatedly adding rectangles supports comparisons and overlapping areas.
+4. Choose **Separate distributions**, **Checked union only** or **Separate + union**. A union is a Boolean mask. Each hit has a single membership in it even where rectangles overlap. Two comparison curves can share pairs. Adding their counts generally gives the wrong union. Up to 32 output regions can be scanned in one pass.
+5. Choose **Both hits inside ROI** to require both endpoints in that region, including endpoints in different rectangles of one union. **At least one hit inside ROI** also accepts adjacent pairs crossing the boundary. A pair with both hits inside still counts once. Both hits always satisfy the time cut. Region rates count hits inside the region even when an outside partner contributes a pair.
+6. Set **Bin width (ns)** and **Max delay (ns)** on this panel, then **Calculate raw pairs**. The sidebar time-walk bin controls only the stored view. Compare shapes with the unit-area option and inspect counts before interpreting tails. Toggle the active and recommended markers independently. Both come from the processed dataset. The green knee remains the original global recommendation even for a single port, a restricted interval or one file from a pooled reconstruction.
+
+This calculation rereads the original physical hits using the same decoding, clock unwrapping, chronological sort, chip orientation and mode-dependent clipping as production. It accepts all valid-geometry hits regardless of calibration and never uses the photon-energy cut. Only distinct same-chip eight-neighbors qualify. The file order, metadata, sizes and stability during analysis are checked. A historical checksum of the raw input is unavailable, so separately preserve the original files. For comparison with the stored plot select all files, times covering all processed hits, the entire detector and 500 ns at the same display bin width. In wall-clock mode check the time bounds carefully because a final raw hit may occur after the last reconstructed timestamp.
+
+### 9.5 Photon-Pair Timing and Resolution
+
+Open **Photon-Pair Timing and Resolution** after refreshing QC. No extra reconstruction observer is required. Check the regions as above, leaving **Entire detector** unchecked for a restricted selection. The photon panel always takes their union and requires **both representative pixels** inside. A single custom rectangle can span several ports or the chip seam. Port labels always come from the selected JSON layout. Custom rectangles do not redefine which ports participate in C, D or F.
+
+The inputs are distinct finalized clusters with their unchanged earliest constituent ToAs and nominal representative coordinates. Choose a population and click **Calculate photon pairs**.
+
+| Choice | Eligibility within the time and spatial selection |
+| --- | --- |
+| Current energy selection | The existing inclusive energy mask, finite summed energy and zero unresolved constituents. Use the refreshed bounds shown above the plot. |
+| All clusters (incl. invalid energy) | Every reconstructed candidate, as in PNR Validation, including unresolved or nonfinite energies. A cluster without valid constituent energies retains the original seed position. |
+| Valid only, no energy range | Finite summed energy and zero unresolved constituents. Compare with the previous options to separate energy validity from the numerical cut. |
+
+Successful threshold fallback remains usable as in the main application. The **Counts and interpretation** view distinguishes invalid clusters from valid clusters outside the range. There is no extra veto for span, size, proximity, ambiguity, occupancy, busy history or inferred losses.
+
+| Curve | Spatial predicate within the selected population |
+| --- | --- |
+| A | Identical representative pixel, two distinct clusters. |
+| B | Distinct pixels on one chip with both coordinate differences at most one, including diagonals. |
+| C | Distinct pixels sharing a defined port and failing B. |
+| D | Different defined ports on the same chip. |
+| E | Different chips, with or without port membership. The seam is never a B link. |
+| F | One representative in P2 and the other in P5, either temporal order, regardless of chip. |
+| G | Every distinct pair, including those outside defined ports if selected. |
+
+A, B and C are mutually exclusive. D and E are mutually exclusive. B can overlap D for touching port apertures. C can overlap E if a port straddles the seam. F falls within D or E. G includes every class. A–F are neither additive nor guaranteed to cover G. Missing port definitions make the corresponding categories unavailable. For example, F requires defined P2 and P5, while selecting only P2 with both ports defined gives zero F pairs by construction. For the interfering outputs choose the P2 + 5 union and show F. These separated spots cannot be joined by a direct local adjacency link. **Relative cross-chip synchronization is not independently validated by this application.** A shift or broadening in E or cross-chip F can reflect clock alignment.
+
+### 9.6 Counting, binning and display
+
+For each acquisition enumerate all indices `i < j` in chronological order with qualifying endpoints. For Δt = tⱼ − tᵢ ≥ 0, increment every applicable series once. Three events in the delay range give three pairs including the outer pair. Two different events with the same timestamp give one zero-delay pair. This differs from consecutive same-pixel gaps, occupancy in fixed time bins and timing differences within a single cluster.
+
+The scan rounds differences to the nearest native tick (1.5625 ns) to remove floating subtraction noise from stored seconds. Timestamps are never rewritten. Photon bins cover `[a,b)` with the maximum excluded. Raw bins include the final upper edge as in the stored histogram. At the original 500 ns raw maximum the original floating-point comparison is applied **before** rounding so a nominal edge pair has the same inclusion as the original calculation. Noncommensurate bin widths can distribute unequal numbers of ticks per bin. Sub-tick bins can be structurally empty. A short final bin is allowed. The selected scans accept up to 20,000 bins and a maximum of 1 ms.
+
+- **Pair counts** gives absolute counts in each delay bin. Use the exact zero-delay totals in the legend or export when a wide first bin also includes positive delays. Both linear and logarithmic delay use positive bin centers, keeping the first bin visible. A logarithmic ordinate cannot show zero counts. Switch to linear y to inspect them.
+- **Unit-area density** gives `C_k / (sum_j C_j × bin_width_k_ns)` separately for each series over the calculated range, independent of zoom. The integral is one. Empty distributions have no density. An overlaid reference is normalized by its own sum. This compares shapes, discards absolute rate information and gives neither a pair probability per photon nor detector efficiency.
+- **Observed / Poisson** uses the raw count ratio below. **Overlay independent Poisson** adds dashed expectations in the first two modes. **Visible curves**, axis toggles, normalization, reference lines and **Plot settings…** redraw the cached histograms. Set the plot editor scales to Auto to follow panel toggles. The photon plot can mark the actual link window, actual maximum span and a user reference such as 20 ns. These lines carry no automatic resolution claim.
+
+### 9.7 Independent-arrival reference for photon pairs
+
+For each acquisition separately, intersect its configured active interval with the refreshed time cut. Use the length T in seconds, excluding gaps. Estimate each observed representative-pixel rate rₚ = Nₚ/T from the selected population. Use zero rates for unselected pixels. For a symmetric category S compute the ordered rate product
+
+```text
+K_S = sum over pixels p,q of 1[S(p,q)] r_p r_q .
+```
+
+A uses the sum of squared pixel rates. B uses each pixel rate times its same-chip eight-neighbor rate sum. C uses the within-port rate remaining after removing the same pixel and its within-port neighbors. D sums products of different port rates within each chip. E uses twice the product of chip rates, F twice the product of P2 and P5 rates, and G the squared total selected rate. The code uses maps and sums, avoiding a matrix of pixel pairs. Both temporal orders are possible for different locations. Each measured unordered event pair is counted only once.
+
+For continuous homogeneous arrivals and `0 ≤ a < b ≤ T` in seconds the expected count would be `K_S [T(b−a) − (b²−a²)/2]`. At short delays the leading cross-port term is `2 R_A R_B T (b−a)`. The application uses a **discrete** version so that the first bin, finite gate and quantization agree. Model the selected gate starting on a slot boundary with n full slots of width h = 1.5625 ns expressed in seconds and a final remainder f, so T = nh + f. For lag k ticks the slot exposure W in seconds squared is
+
+```text
+W(0) = (n h² + f²) / 2
+W(k) = (n − k) h² + h f       for 1 ≤ k ≤ n
+W(k) = 0                       for k > n
+expected_S[bin] = sum over files of K_S × sum of W(k) for k h in the bin
+G_obs[bin] = measured_S[bin] / expected_S[bin]   when expected_S[bin] > 0
+```
+
+At positive lag each earlier slot pairs with a later one. At zero lag halving avoids double counting and uses the Poisson expectation of distinct same-slot pairs. Summing all lags gives T²/2. The model assumes an ideal tick grid anchored at the start of the selected interval. The exact phase of a partial edge slot is an approximation. Rates are fitted from these same observations, with no finite-sample bias correction. Sparse classes and small expected counts can give very noisy ratios. The comparison does not supply independent error bars.
+
+A file with no overlapping time and no selected observations adds zero exposure. Missing configured duration, inconsistent out-of-exposure observations, or no usable positive exposure disable the pooled comparison. Measured counts remain available. Inspect the file warnings and verify that the configured gate corresponds to genuine acquisition time. The software never infers live exposure from the last event or corrects it for dead time. Undefined ratios are omitted from the curve and written as null in JSON or empty fields in CSV.
+
+### 9.8 Suggested comparisons and interpretation
+
+The following are **illustrative hypotheses, not experimental findings**. For the 26.5 keV example, begin with one verified acquisition and the intended 13–32 keV selection. Check the actual reconstruction settings. Start with 1.5625 ns bins, 500 ns for raw hits and 1,000 ns for photons, linear delay and log counts. Inspect the first 100 ns with linear counts too. For a longer comparison try 20,000 ns with 15.625 or 31.25 ns bins and log delay. Keep identical bin edges when comparing ports. Examine raw counts before drawing conclusions from normalized curves or ratios. Repeat by acquisition before pooling.
+
+- A deficit in A at short delays could reflect physical pixel recovery or other missed electronic responses. Compare same-pixel raw gaps and busy diagnostics. Loss-model ineligibility does not invalidate recorded hits.
+- A deficit in B near the active link window relative to C could reflect algorithmic merging. An adjacent signal can become a constituent of an existing cluster. The maximum span constrains multi-link chains. Neither marker is a universal pair-resolution limit for distant spots. Test sensitivity with the existing window sweep.
+- A difference between Port 1 and Ports 2 or 5 could reflect local flux, position within a small aperture, charge footprints or a different accidental background. Compare both raw boundary rules and check absolute rates. Use the P2–6 union to examine behavior away from the bright port.
+- If same-chip and cross-chip delays differ, check synchronization and source structure before assigning the difference to reconstruction. Bunch patterns, flux fluctuations and trigger or timing effects can violate independent homogeneous arrivals.
+- If a feature changes with the energy selection, inspect validity separately and compare spatial energy spectra for possible summed or incomplete deposits.
+
+The ToA increment specifies digitization. It does not establish that two photons a tick apart can be resolved. Electronic losses may leave no records, and reconstruction can merge or split recorded footprints. Observed/Poisson compares reconstructed observations to an observed-rate model. It cannot identify the true incident multiphoton probability, independently measure an incident correlation function or provide a multiplicative efficiency correction.
+
+### 9.9 Performance and independent export
+
+The two **Calculate** buttons use the shared background worker. A compiled backward search stops at the delay horizon, carries the active tail across 500,000-input chunks and updates 64-bit aggregate counters directly. It resets between files. Memory for the pair search scales with the chunk, active tail, detector maps and bins. The raw pass additionally needs the normal reader and sort memory for one file at a time. Time grows with candidate pairs and can become large at high rates or long horizons. Check the status bar. **Cancel** takes effect between reads or scan blocks and discards the partial report. An ongoing raw read, sort or initial compilation may have to finish first.
+
+Use the toolbar **Save** for the visible figure and **Plot settings…** for labels, styling, scales, dimensions, resolution and other export settings. For numerical analysis choose **Save all series · JSON / CSV…** in the selected raw or photon panel. Save each configuration before changing analysis inputs. Both formats include all calculated series, even hidden ones. JSON includes the bin edges and arrays in one document. CSV has one compact JSON metadata comment followed by a header and one row per available series and bin. Parse it with the Python standard library.
+
+```python
+import csv
+import json
+
+with open("photon_pairs.csv", encoding="utf-8", newline="") as source:
+    metadata = json.loads(source.readline()[2:])  # strip "# "
+    rows = list(csv.DictReader(source))
+    p25 = [row for row in rows if row["series"].startswith("F ·")]
+```
+
+Use `left_ns`, `right_ns`, `measured`, `density_per_ns`, `expected` and `observed_over_expected`. Metadata records the acquisition names, offset and exposure, counts and rates, selection and energy validity, ROI geometry and layout, boundary rule, exact ties, version, warnings, actual window, global recommendation and maximum span. Per-file ordered rate products allow independent recomputation of the expected curves. The consolidated QA snapshot includes completed pair calculations. Neither format writes individual pairs or changes the production photon HDF5.
 
 ---
 
@@ -1373,6 +1480,8 @@ The application has two different output purposes. The HDF5 is the nominal recon
 | `localization_diagnostics.json` | Localization Diagnostics | Aggregate localization capture. |
 | `port_localization_diagnostics.json` | IFM Port Diagnostics | Port-boundary counts and geometry. |
 | `port_occupancy_sensitivity.json` | Port Occupancy Sensitivity | Scenario count intervals and temporal statistics. |
+| `raw_adjacent_pairs.json` or `.csv` | Adjacent-pixel time-walk → Spatial / time selection | Aggregate raw pair series, region and acquisition metadata. |
+| `photon_pairs.json` or `.csv` | Photon-Pair Timing and Resolution | Aggregate counts, rates, expected counts, ratios and definitions. |
 | `pnr_merging_diagnostics.json` | PNR Validation | High-energy/span/size histograms, maps and coincidence model. |
 | `charge_window_sensitivity.json` | Charge Window Sensitivity | Alternative-link-window results and nominal consistency checks. |
 | `dead_time_diagnostics.json` | Dead Time and Local Flux | Raw hit counts, busy intervals/model results and coverage. |
@@ -1445,6 +1554,7 @@ The main sidebar's **Export consolidated QA report…** gathers available result
 | `charge_window` | Last completed link-window sweep. |
 | `dead_time` | Last completed raw-hit loading/loss calculation. |
 | `roi_size` | Last completed aperture-size sweep. |
+| `raw_adjacent_pairs`, `photon_pairs` | Optional, present only for completed, still cached pair calculations. See Section 9 for the separate CSV/JSON exports. |
 
 Each entry has one of three statuses:
 
@@ -1452,7 +1562,7 @@ Each entry has one of three statuses:
 - `not_computed`: capture/calculation was not performed, or its cached report was invalidated by a setting change. Missing results are null, not inferred zero.
 - `different_selection`: payload exists, but the current relevant time/energy cuts or ROI file do not match. Inspect captured/reported settings or perform a matching calculation.
 
-For dead time, the cut comparison intentionally uses time only because it disregards energy. Each subreport retains its specific acquisition subset, layout, margins, widths, population definitions and model coverage. A matching time/energy selection does not require that all reports used the same acquisition subset, threshold, phase, or diagnostic window; inspect these explicitly. The QA report recomputes the current export-eligible count independently of whether an HDF5 has actually been saved. It does not launch expensive missing analyses or alter nominal events. The strict JSON writer uses an atomic temporary file and replaces the destination only after successful serialization; NaN is not written as a numeric result. Unavailable quantities should be null. Large maps and histogram arrays can make JSON files large.
+Dead time, raw pairs and photon pairs without an energy range compare time cuts only. Each subreport retains its specific acquisition subset, layout, margins, widths, population definitions and model coverage. A matching time/energy selection does not require that all reports used the same acquisition subset, threshold, phase, or diagnostic window; inspect these explicitly. The QA report recomputes the current export-eligible count independently of whether an HDF5 has actually been saved. It does not launch expensive missing analyses or alter nominal events. The strict JSON writer uses an atomic temporary file and replaces the destination only after successful serialization; NaN is not written as a numeric result. Unavailable quantities should be null. Large maps and histogram arrays can make JSON files large.
 
 A few internal report keys and in-application guide strings retain historical implementation numbering. They are format identifiers and do not imply that a user must operate the tabs in that sequence. This manual is organized by scientific task rather than development history.
 
@@ -1511,7 +1621,7 @@ This section is a practical order of operations for a researcher approaching a n
 
 1. Identify the detector board, sensor conditions, actual acquisition state, expected beam energy, calibration source and exposure durations. Keep matching `.info` files. Use separate datasets for object-present and object-absent conditions.
 2. Start with one complete acquisition. Verify that the selected file list and the calibration correspond to the intended measurement. Select contiguous or wall-clock alignment deliberately.
-3. Choose the nominal link window, span, and fallback setting based on prior validated analysis or a preliminary study. In the ESRF example discussed for this software, the nominal link window is 190 ns and maximum span 250 ns; the actual default link window remains 150 ns. A 20–26 keV working export interval is an example for the measured response, not validation that the incident energy is in that interval. If the incident beam was set to 26.5 keV, retain that distinction in the scientific record.
+3. Choose the nominal link window, span, and fallback setting based on prior validated analysis or a preliminary study. For the ESRF example, use the recorded settings for the actual reconstruction. The supplied single-acquisition and pooled recommendations differ. The diagnostic markers follow the stored reconstruction, even when a single file is selected within a pooled run. An example working selection is 13–32 keV with a 250 ns maximum span. If the incident beam was set to 26.5 keV, retain that distinction in the scientific record.
 4. Load the correct ROI file. Set the intended export cuts before reconstruction if collecting timing/localization diagnostics. Enable timing, localization and sparse occupancy capture when they are relevant. Verify the intended time interval and metadata duration.
 5. Reconstruct and review the calibration/root audit, file-level warnings, raw/cluster totals and actual production settings. Do not accept a result solely because the pipeline ran without an exception. If the timestamp checks raise concerns, inspect the raw timing and metadata before interpreting short-window occupancy.
 
@@ -1523,7 +1633,7 @@ Check that port geometry corresponds to actual spots. For 4 × 4 regions, confir
 
 ### 21.3 Evaluate temporal and spatial ambiguity
 
-Examine the raw neighbor-pair distribution, active and recommended windows, and the optional timing dialog before and after energy selection. Distinguish temporal spans from measured jitter. Inspect the exact-tie and near-tie counts and repeated-pixel clusters, then port-boundary ambiguity and count intervals at several reasonable candidate margins. Calculate strict/nominal/inclusive occupancy for the intended port union, several integration widths and phases. Record selected events, exposure coverage, W_1 and W_2+ alongside percentages. Determine what change in counts or occupancy is materially important for the specific experimental uncertainty and rare-event inference. There is no universal pass threshold coded into the tool.
+Compare the observed pair categories in Section 9 for Port 1, Port 2, Port 5 and the P2 + P5 union. Save the selected and all-cluster reports separately. Examine the raw neighbor-pair distribution, active and recommended windows, and the optional timing dialog before and after energy selection. Distinguish temporal spans from measured jitter. Inspect the exact-tie and near-tie counts and repeated-pixel clusters, then port-boundary ambiguity and count intervals at several reasonable candidate margins. Calculate strict/nominal/inclusive occupancy for the intended port union, several integration widths and phases. Record selected events, exposure coverage, W_1 and W_2+ alongside percentages. Determine what change in counts or occupancy is materially important for the specific experimental uncertainty and rare-event inference. There is no universal pass threshold coded into the tool.
 
 ### 21.4 Evaluate the reconstruction and hardware operating regime
 
@@ -1622,6 +1732,9 @@ The project is modular: core scientific code is separate from visualization, and
 | `core/reconstruction.py` | Coordinates per-acquisition pipeline, nominal offsets, final sorting, provenance and observer aggregation. |
 | `core/models.py` | `ProcessedData` dataclass: nominal photon arrays, metadata, histograms and optional diagnostic accumulators. |
 | `analysis/histograms.py` | Inclusive selection masks, ordinary QC energy/timeline/map and neighboring-pair display rebinning. |
+| `analysis/pair_histograms.py`, `analysis/pair_timing.py` | Bounded-window counters, discrete reference, selection and acquisition reporting. |
+| `ui/pair_panel.py`, `ui/pair_plot.py` | Shared region controls, worker dispatch and cached pair plots. |
+| `data_export/pair_export.py` | Aggregate pair CSV and JSON export. |
 | `analysis/cluster_size_spectra.py` | Exact-size whole-detector spectra and rarity table populations. |
 | `analysis/spatial_spectra.py` | Arbitrary integer-pixel masks and local/union exact-size histograms. |
 | `analysis/timing_diagnostics.py` | Raw neighbor-pair histogram, window recommendation, optional intra-cluster timing observer and report/figure builder. |
@@ -1658,10 +1771,12 @@ python -m unittest discover -s tests -v
 python -m compileall -q analysis core data_export ui tests main.py
 ```
 
-The final spatial-spectra release contains 30 unittest test methods. The original release's verification reported 30/30 passed; this manual was prepared from source and does not itself constitute a new test run or additional experimental validation. Test coverage is divided by numerical responsibility rather than by the order of development:
+Test coverage is divided by numerical responsibility rather than by the order of development:
 
 | Test module | Scope |
 | --- | --- |
+| `test_pair_timing.py` | Independent pair and tick-slot enumeration, exposure, bin and cut boundaries, raw file regression, QA and HDF5 invariance. |
+| `test_pair_panel.py` | Qt worker, cancellation, ROI layout, plots, cached visibility, markers and export. |
 | `test_localization.py` | Exact/near ties, repeated hits, invalid energies, inclusive selection, capture configuration, compiled multi-section identity and timing coexistence. |
 | `test_ports.py` | ROI validation, independent candidate comparison, exact/near boundary behavior and parallel wrapper aggregation. |
 | `test_occupancy.py` | Full/partial bins, alternative memberships, union without duplicate events, independent acquisitions and parallel sparse capture. |
@@ -1696,7 +1811,7 @@ The supplied synthetic tests establish implementation behavior and regression eq
 
 ### 23.4 Source traceability and documentation scope
 
-This manual is based on the final spatial-spectra project source, its bundled existing README, and the supplied IFM ROI geometry. Formula definitions are tied to the named implementation modules, with the nominal hardware recovery reference retained from the code. The explanation does not claim the GUI was live-tested during manual creation, that new experimental data were processed, or that manufacturer-specific calibration uncertainties were resolved. The original example operating parameters are illustrative of the current experiment; actual selected settings and file metadata take precedence. Scientific extensions proposed as external validation steps or examples are clearly distinguished from existing UI functionality. Revisions to the program should update this manual when behavior, units, default values, populations, report formats or assumptions change.
+This manual follows the modular project source and the supplied IFM ROI geometry. Formula definitions are tied to the named implementation modules, with the nominal hardware recovery reference retained from the code. The explanation does not claim the GUI was live-tested during manual creation, that new experimental data were processed, or that manufacturer-specific calibration uncertainties were resolved. The original example operating parameters are illustrative of the current experiment; actual selected settings and file metadata take precedence. Scientific extensions proposed as external validation steps or examples are clearly distinguished from existing UI functionality. Revisions to the program should update this manual when behavior, units, default values, populations, report formats or assumptions change.
 
 ---
 
