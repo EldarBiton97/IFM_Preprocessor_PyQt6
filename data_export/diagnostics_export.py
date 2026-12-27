@@ -106,8 +106,19 @@ def build_report(data, context, *, dataset_label='', rois=None, completed=None, 
             raise ValueError(f'{name} calibration does not match this reconstruction.')
         settings=r.get('capture_cuts' if phase==3 else 'settings',{})
         roi=r.get({3:'roi',4:'roi_definitions',5:'roi',6:'roi',7:'source_roi'}[phase])
+        if phase==6 and r.get("spots"):
+            s=r["spots"]["settings"]
+            match=same_cuts({**settings, **s},cuts,time_only=s["population"]!="selected")
+            add(name,r,match,same_roi(roi,rois),scope="Raw hit maps plus preview spot and photon statistics")
+            continue
         add(name,r,same_cuts(settings,cuts,time_only=phase==6),same_roi(roi,rois),
             scope='Raw time interval only; no energy cut' if phase==6 else 'See subreport acquisition, layout, port and population settings')
+    pixel = completed.get("pixel_recovery")
+    if pixel is not None:
+        if pixel["schema"]!="ifm.pixel_recovery" or pixel["calibration_sha256"]!=data.calibration_sha256:
+            raise ValueError("Unexpected pixel report.")
+        add("pixel_recovery", pixel, same_cuts(pixel["settings"],cuts,time_only=True),
+            same_roi(pixel["roi"],rois), scope="Raw physical pixel, preview time only")
     # Preserve the original snapshot when neither optional scan was run.
     for name in ("raw_adjacent_pairs", "photon_pairs"):
         r = completed.get(name)

@@ -38,13 +38,58 @@ def raw_pixel_lookup():
 
 
 @njit(cache=True, nogil=True)
-def _scan(times, pixels, start, edges, ports, masks, raw, either, hist, ties):
+def _cross_windows(local_ns, reference_mask, start, window, gate_ns, flags, companions):
+    """Count both companion definitions in linear time, even for long windows.
+
+    The active tail supplies history, but only new later endpoints contribute.
+    At a comparison, credit previously unaccompanied references back to the
+    last comparison at most once. Keep flags for the next input block.
+    """
+    n = len(local_ns)
+    previous = np.empty((2,n),np.int64)
+    last_ref = last_comp = -1
+    for j in range(n):
+        previous[0,j], previous[1,j] = last_ref, last_comp
+        if reference_mask[j]:
+            last_ref = j
+        else:
+            last_comp = j
+    fixed = np.floor((local_ns - gate_ns)/window)
+    for mode in range(2):
+        bit = 1 << mode
+        first = credited = refs = 0
+        for j in range(n):
+            while ((local_ns[j]-local_ns[first] > window/2) if mode == 0
+                   else (fixed[j] != fixed[first])):
+                refs -= int(reference_mask[first])
+                first += 1
+            if j >= start:
+                if reference_mask[j]:
+                    other = j-first-refs
+                    companions[mode,0] += other
+                    if other:
+                        flags[j] |= bit
+                        companions[mode,1] += 1
+                else:
+                    companions[mode,0] += refs
+                    for i in range(max(first,credited), j):
+                        if reference_mask[i] and not flags[i] & bit:
+                            flags[i] |= bit
+                            companions[mode,1] += 1
+                    credited = j+1
+            refs += int(reference_mask[j])
+    return previous
+
+
+@njit(cache=True, nogil=True)
+def _scan(times, pixels, start, edges, ports, masks, raw, either, hist, ties,
+          reference, previous):
     """Count pairs by later endpoint. Return at bounded work intervals.
 
     masks[p] packs up to 32 region memberships. A union occupies ONE bit.
     Photon inputs already satisfy the selected region and energy condition.
     """
-    maximum = edges[-1]
+    maximum = max(edges[-1], -edges[0])
     step = edges[1]
     # Match the original floating cutoff exactly for the standard raw view.
     legacy = raw and maximum == NEIGHBOR_DT_MAX_NS
@@ -54,6 +99,25 @@ def _scan(times, pixels, start, edges, ports, masks, raw, either, hist, ties):
         q = pixels[j]
         x, y = q % WIDTH, q // WIDTH
         if raw and not either and not masks[q]:
+            continue
+        if reference:
+            # Same bounded backward scan, jumping directly to the opposite
+            # stream so a bright reference port never scans its own pairs.
+            later_is_ref = int(ports[q] == reference)
+            i = previous[later_is_ref,j]
+            while i >= 0:
+                delta = times[j]-times[i]
+                if delta > stop_s:
+                    break
+                budget -= 1
+                dt = np.floor(delta*1e9/TICK_NS + .5)*TICK_NS
+                signed = -dt if later_is_ref else dt
+                if edges[0] <= signed < edges[-1]:
+                    hist[0, np.searchsorted(edges,signed,side="right")-1] += 1
+                    ties[0] += int(dt == 0)
+                i = previous[later_is_ref,i]
+            if budget <= 0:
+                return j+1
             continue
         for i in range(j - 1, -1, -1):
             delta = times[j] - times[i]
@@ -119,9 +183,15 @@ def _scan(times, pixels, start, edges, ports, masks, raw, either, hist, ties):
 class PairCounter:
     """Keep only the active tail across input chunks, never a list of pairs."""
 
-    def __init__(self, edges, ports, masks, raw, either, hist, ties):
+    def __init__(self, edges, ports, masks, raw, either, hist, ties,
+                 *, reference=0, window=0., origin=0., gate_start=0.):
+        self.ports = ports
+        self.reference, self.window = reference, window
+        self.origin, self.gate_start = origin, gate_start
+        self.flags = np.empty(0, np.uint8)
+        self.companions = np.zeros((2, 2), np.int64)
         self.args = (edges, ports, masks, raw, either, hist, ties)
-        self.horizon_s = (edges[-1] + TICK_NS) * 1e-9
+        self.horizon_s = (max(edges[-1], -edges[0], window) + TICK_NS) * 1e-9
         self.times = np.empty(0)
         self.pixels = np.empty(0, np.int32)
 
@@ -135,10 +205,24 @@ class PairCounter:
         if start:
             times = np.concatenate((self.times, times))
             pixels = np.concatenate((self.pixels, pixels))
+        previous = np.empty((2,0), np.int64)
+        if self.reference:
+            flags = np.pad(self.flags, (0, len(times)-start))
+            # Native clock coordinates avoid drift at integer window edges.
+            local_ns = np.rint((times-self.origin)*1e9/TICK_NS)*TICK_NS
+            gate_ns = (self.gate_start-self.origin)*1e9
+            # Snap floating subtraction noise only at a native clock boundary.
+            tick = round(gate_ns / TICK_NS) * TICK_NS
+            if abs(tick - gate_ns) <= 2*np.spacing(self.gate_start)*1e9:
+                gate_ns = tick
+            previous = _cross_windows(local_ns, self.ports[pixels]==self.reference,
+                                      start, self.window, gate_ns, flags, self.companions)
         while start < len(times):
             check()
-            start = _scan(times, pixels, start, *self.args)
+            start = _scan(times, pixels, start, *self.args, self.reference, previous)
         first = np.searchsorted(times, times[-1] - self.horizon_s)
+        if self.reference:
+            self.flags = flags[first:].copy()
         self.times = times[first:].copy()
         self.pixels = pixels[first:].copy()
 
@@ -192,3 +276,42 @@ def tick_exposure(edges_ns, exposure_s):
     values = count * h * ((n - (lo + hi - 1) / 2) * h + f)
     values[0] += (n * h**2 + f**2) / 2
     return values
+
+
+def signed_reference(edges_ns, widths_s, counts):
+    """Integrate ordered slot products at signed lags without enumerating slots.
+
+    Equal tick-aligned blocks at least as long as the lag horizon, except
+    possibly the final block. A nonzero lag can cross at most one boundary.
+    """
+    h = TICK_NS * 1e-9
+    rates = np.asarray(counts, float) / np.asarray(widths_s)[:, None]
+    full, tail = widths_s[0], widths_s[-1]
+    within = np.dot(rates[:-1, 0], rates[:-1, 1])
+    last = rates[-1, 0] * rates[-1, 1]
+    # k > 0: sum h * (T - k*h) over matching ticks, clipped at T.
+    ticks = np.ceil(edges_ns / TICK_NS).astype(np.int64)
+    ticks += ticks * TICK_NS < edges_ns
+    ticks -= (ticks - 1) * TICK_NS >= edges_ns
+    result = np.zeros(len(edges_ns)-1)
+    def interior(duration, lo, upper):
+        hi = np.minimum(upper, int(np.floor(duration/h)) + 1)
+        return np.maximum(hi-lo, 0) * h * np.maximum(0., duration - (lo+hi-1)*h/2)
+
+    for a, b, ref, comp in ((ticks[:-1], ticks[1:], 0, 1),
+                             (1-ticks[1:], 1-ticks[:-1], 1, 0)):
+        lo = np.maximum(a, 1)
+        result += within * interior(full, lo, b) + last * interior(tail, lo, b)
+        if len(rates) > 1:
+            # Across a boundary k slots are available, capped by the later block.
+            cross = np.dot(rates[:-2, ref], rates[1:-1, comp])
+            n = np.maximum(b-lo, 0)
+            result += cross * n * (lo+b-1) * h*h/2
+            split = np.clip(int(np.floor(tail/h)) + 1, lo, np.maximum(lo, b))
+            area = (split-lo)*(lo+split-1)*h*h/2 + np.maximum(b-split, 0)*h*tail
+            result += rates[-2, ref]*rates[-1, comp] * area
+    # One reference and one comparison. No half weight for a tie.
+    n = int(np.floor(tail/h))
+    result[(ticks[:-1] <= 0) & (ticks[1:] > 0)] += (
+        within*full*h + last*(n*h*h + (tail-n*h)**2))
+    return result

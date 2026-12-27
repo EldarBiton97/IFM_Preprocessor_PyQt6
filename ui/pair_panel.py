@@ -16,7 +16,10 @@ from analysis.pair_timing import (CLASSIFICATION, DETECTOR, POPULATIONS, RAW_WAR
 from analysis.spatial_spectra import Region, union_region
 from analysis.timing_diagnostics import NEIGHBOR_DT_MAX_NS, NEIGHBOR_DT_FINE_STEP_NS
 from data_export.pair_export import save_pairs
-from ui.pair_plot import MODES, draw_pairs
+from ui.pair_plot import MODES, draw_pairs, draw_output_ratio, output_rows
+from ui.blocked_arm_panel import BlockedArmPanel
+from ui.diagnostic_controls import fields as make_fields, number, export_table
+from analysis.port_correlation import CrossPorts
 from ui.plot_widget import PlotWidget
 
 
@@ -52,6 +55,10 @@ class PairRegions(QWidget):
         self.layout_choice.addItems(("Object Out", "Object In"))
         self.layout_choice.setPlaceholderText("Choose Object Out / In")
         v.addWidget(self.layout_choice)
+        self.region_inputs = QWidget()
+        v.addWidget(self.region_inputs)
+        v = QVBoxLayout(self.region_inputs)
+        v.setContentsMargins(0, 0, 0, 0)
         v.addWidget(note("Check regions to compare." if raw else
                          "Both photons must be in the union of checked regions."))
         self.list = QListWidget()
@@ -186,8 +193,29 @@ class PairPanel(QWidget):
             self.population.addItem("All clusters (incl. invalid energy)", "all")
             self.population.addItem("Valid only, no energy range", "valid")
         fields.addWidget(self.population)
+        self.exclusive = QCheckBox("Exclusive signed ports + output D")
+        if not raw:
+            fields.addWidget(self.exclusive)
         self.regions = PairRegions(raw, self.invalidate)
         fields.addWidget(self.regions)
+        if not raw:
+            self.cross_inputs = QWidget()
+            cross_form = QFormLayout(self.cross_inputs)
+            cross_form.setContentsMargins(0, 0, 0, 0)
+            self.cross_fields = make_fields(cross_form, (
+                ("reference", "Reference port i", "2"),
+                ("comparison", "Comparison port j", "5"),
+                ("negative_ns", "Negative extent (ns)", "1000"),
+                ("window_ns", "Full window T (ns)", "20"),
+                ("integration_s", "D integration (s)", "10"),
+                ("rate_block_s", "Rate block (s, 0 = file)", "0")), self.invalidate)
+            cross_form.addRow(note("τ = tⱼ − tᵢ. Fixed windows T and centered ±T/2. "
+                                    "Max delay sets positive extent. Log delay uses symmetric log."))
+            fields.addWidget(self.cross_inputs)
+            self.cross_inputs.hide()
+            self.exclusive.toggled.connect(self.cross_inputs.setVisible)
+            self.exclusive.toggled.connect(self.regions.region_inputs.setHidden)
+            self.exclusive.toggled.connect(self.invalidate)
         form = QFormLayout()
         self.width = QLineEdit("2" if raw else str(NEIGHBOR_DT_FINE_STEP_NS))
         self.maximum = QLineEdit(str(NEIGHBOR_DT_MAX_NS) if raw else "1000")
@@ -246,6 +274,15 @@ class PairPanel(QWidget):
         self.summary.setReadOnly(True)
         tabs.addTab(self.plot, "Pair delays")
         tabs.addTab(self.summary, "Counts and interpretation")
+        if not raw:
+            self.ratio = PlotWidget(redraw=self.draw_ratio)
+            self.save_ratio = QPushButton("Export D time bins…")
+            self.save_ratio.clicked.connect(lambda: export_table(
+                self, self.runner, "output_ratio", self.report, output_rows))
+            self.ratio.layout().addWidget(self.save_ratio)
+            tabs.addTab(self.ratio, "Output D")
+            self.blocked = BlockedArmPanel(runner)
+            tabs.addTab(self.blocked, "Blocked arm · model")
         split.addWidget(tabs)
         split.setSizes([345, 800])
         split.setStretchFactor(1, 1)
@@ -288,6 +325,9 @@ class PairPanel(QWidget):
         if not busy:
             self.stop = None
         self.inputs.setEnabled(not busy)
+        if not self.raw:
+            self.blocked.setEnabled(not busy)
+            self.ratio.setEnabled(not busy)
         self.refresh()
 
     def refresh(self):
@@ -312,6 +352,9 @@ class PairPanel(QWidget):
     def invalidate(self, *_):
         self.report = None
         self.curves.clear()
+        if not self.raw:
+            self.draw_ratio()
+            self.mode.setItemText(2, "g² · Observed / expected" if self.exclusive.isChecked() else MODES[2])
         self.mode.setCurrentIndex(0)
         if not self.raw:
             self.mode.model().item(2).setEnabled(False)
@@ -332,7 +375,11 @@ class PairPanel(QWidget):
         if self.busy or self.context is None:
             return
         try:
-            regions = self.regions.selection()
+            cross = None
+            if self.exclusive.isChecked():
+                cross = CrossPorts(**{k: (int if k in ("reference", "comparison") else float)(w.text())
+                                      for k, w in self.cross_fields.items()})
+            regions = () if cross else self.regions.selection()
             choice = self.population.currentData()
             cfg = PairConfig(**self.context, population="raw" if self.raw else choice,
                              boundary=choice if self.raw else "both",
@@ -340,6 +387,12 @@ class PairPanel(QWidget):
                              bin_ns=float(self.width.text()), maximum_ns=float(self.maximum.text()),
                              acquisition=self.acq.currentData())
             cfg.edges()
+            if cross:
+                cross.edges(cfg)
+                rois = self.regions.rois
+                if not rois or any(rois.sets[cfg.layout][p-1] is None
+                                   for p in (cross.reference, cross.comparison)):
+                    raise ValueError("Load port JSON with both chosen ports defined.")
         except ValueError as exc:
             QMessageBox.warning(self, "Pair timing", str(exc))
             return
@@ -349,7 +402,7 @@ class PairPanel(QWidget):
 
         def work(progress):
             try:
-                return pair_report(data, cfg, regions, rois, progress, stop.is_set)
+                return pair_report(data, cfg, regions, rois, progress, stop.is_set, cross)
             except InterruptedError:
                 return None
 
@@ -379,6 +432,21 @@ class PairPanel(QWidget):
                  report["classification"], report["normalization"], *report["warnings"]]
         if not self.raw:
             lines.append(report["poisson"]["model"])
+        if "companions" in report:
+            self.draw_ratio()
+            t = report["settings"]["cross"]["window_ns"]
+            lines.extend([f"Full width {t:g} ns · centered ±{t/2:g} ns", report["coincidence"],
+                          report["output_definition"]])
+            for name, result in [("Combined", report), *((a["filename"], a)
+                                                        for a in report["acquisitions"])]:
+                for mode, q in result["companions"].items():
+                    lines.append(f"{name} · {mode} · {q['pairs']:,} pairs · "
+                                 f"{q['with_companion']:,}/{q['references']:,} accompanied · "
+                                 f"P = {number(q['probability'])}")
+                d = result.get("output_ratio")
+                if d:
+                    lines.append(f"{name} · P2/5/3/6 counts {d['P2']}/{d['P5']}/{d['P3']}/{d['P6']} · "
+                                 f"D = {number(d['D'])} · σ ≈ {number(d['counting_sigma'])}")
         for r in report["regions"]:
             rate = r["rate_hz"]
             lines.append(f"{r['name']} · {r['count']:,} inputs · " +
@@ -387,7 +455,8 @@ class PairPanel(QWidget):
             lines.append(f"{a['filename']} · {a['in_time_cut']:,} in time cut · "
                          f"selected exposure (s) {a['selected_exposure_s']}")
             if not self.raw:
-                lines.append(f"Inside before energy {a['in_region_before_energy']:,}, "
+                scope = "Defined ports" if "companions" in report else "Inside"
+                lines.append(f"{scope} before energy {a['in_region_before_energy']:,}, "
                              f"invalid {a['invalid_in_region']:,}, valid outside range "
                              f"{a['valid_outside_energy_range']:,}")
         for row in report["series"]:
@@ -409,7 +478,14 @@ class PairPanel(QWidget):
             self.overlay.setEnabled(self.mode.currentIndex() != 2 and self.report["poisson"]["available"])
         self.draw()
 
+    def draw_ratio(self):
+        r = self.report if self.report and "companions" in self.report else None
+        self.save_ratio.setEnabled(bool(r and r["output_ratio"]))
+        draw_output_ratio(self.ratio.axes(1, 1)[0], r)
+        self.ratio.done()
+
     def draw(self, *_):
+        self.plot.select_view(self.exclusive.isChecked())
         ax = self.plot.axes(1, 1)[0]
         if self.report is None:
             ax.text(.5, .5, "Select regions and calculate pair delays.", transform=ax.transAxes,
@@ -435,6 +511,8 @@ class PairPanel(QWidget):
         if self.report is None or self.busy:
             return
         default = "raw_adjacent_pairs" if self.raw else "photon_pairs"
+        if "companions" in self.report:
+            default = "signed_ports"
         path, kind = QFileDialog.getSaveFileName(self, "Save aggregate delays", default,
                                                  "JSON (*.json);;CSV (*.csv)")
         if not path:

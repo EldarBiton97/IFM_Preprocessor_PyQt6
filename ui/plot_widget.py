@@ -101,6 +101,7 @@ class PlotSettingsDialog(QDialog):
             self.tabs.removeTab(0)
             page.deleteLater()
         self.readers = []
+        self.colorbar_widgets = []
         f = self.page("Figure / layout")
         s = self.settings
         width = self.number(f, s, "width", "Figure width (inches)", 2, 40, 2)
@@ -250,7 +251,7 @@ class PlotSettingsDialog(QDialog):
         for i, cb in enumerate(plot.colorbars()):
             cfg = s["colorbars"].setdefault(i, dict(label=None, cmap="", vmin="", vmax=""))
             f = self.page(f"Colorbar {i+1}")
-            self.override(
+            label_check, label_edit = self.override(
                 f, cfg, "label", "Colorbar label", cb.ax.get_ylabel() or cb.ax.get_xlabel()
             )
             from matplotlib.colors import ListedColormap
@@ -258,11 +259,15 @@ class PlotSettingsDialog(QDialog):
             binary = isinstance(cb.mappable.cmap, ListedColormap) and cb.mappable.cmap.N == 2
             if binary:
                 f.addRow(QLabel("Binary diagnostic map: false/true color mapping is retained."))
+                vmin_edit = vmax_edit = None
             else:
                 self.choice(f, cfg, "cmap", "Color map", ["", *sorted(colormaps)])
+                if i == 0 and plot.colorbar_scales:
+                    self.choice(f, s, "color_scale", "Color scale", list(plot.colorbar_scales))
                 lo, hi = cb.mappable.get_clim()
-                self.entry(f, cfg, "vmin", "Color minimum", f"{lo:.8g}")
-                self.entry(f, cfg, "vmax", "Color maximum", f"{hi:.8g}")
+                vmin_edit = self.entry(f, cfg, "vmin", "Color minimum", f"{lo:.8g}")
+                vmax_edit = self.entry(f, cfg, "vmax", "Color maximum", f"{hi:.8g}")
+            self.colorbar_widgets.append((label_check, label_edit, vmin_edit, vmax_edit))
         self.tabs.setCurrentIndex(max(0, min(tab, self.tabs.count() - 1)))
 
     def page(self, title):
@@ -308,6 +313,7 @@ class PlotSettingsDialog(QDialog):
         w.textChanged.connect(self.schedule_preview)
         f.addRow(label, w)
         self.readers.append(lambda c=cfg, k=key, w=w: c.__setitem__(k, w.text().strip()))
+        return w
 
     def override(self, f, cfg, key, label, default):
         w = QWidget()
@@ -328,6 +334,7 @@ class PlotSettingsDialog(QDialog):
                 k, w.text().replace(r"\n", "\n") if ch.isChecked() else None
             )
         )
+        return check, text
 
     def number(self, f, cfg, key, label, lo, hi, decimals):
         w = QDoubleSpinBox() if decimals else QSpinBox()
@@ -356,6 +363,20 @@ class PlotSettingsDialog(QDialog):
         w.currentTextChanged.connect(self.schedule_preview)
         f.addRow(label, w)
         self.readers.append(lambda c=cfg, k=key, w=w: c.__setitem__(k, w.currentText()))
+        return w
+
+    def refresh_colorbar_hints(self):
+        for (label_check, label_edit, vmin_edit, vmax_edit), cb in zip(
+            self.colorbar_widgets, self.plot.colorbars()
+        ):
+            if not label_check.isChecked():
+                default_label = (cb.ax.get_ylabel() or cb.ax.get_xlabel()).replace("\n", r"\n")
+                with QSignalBlocker(label_edit):
+                    label_edit.setText(default_label)
+            if vmin_edit is not None and vmax_edit is not None:
+                lo, hi = cb.mappable.get_clim()
+                vmin_edit.setPlaceholderText(f"{lo:.8g}")
+                vmax_edit.setPlaceholderText(f"{hi:.8g}")
 
     def reset_all(self):
         if (
@@ -424,24 +445,43 @@ class PlotSettingsDialog(QDialog):
                         cfg[d + "scale"] == "Log" or cfg[d + "scale"] == "Auto" and actual == "log"
                     ) and any(v <= 0 for v in vals):
                         raise ValueError(f"Panel {i+1}: log limits must be positive.")
+            from matplotlib.colors import LogNorm
+
+            colorbars = self.plot.colorbars()
             for i, cfg in s["colorbars"].items():
                 vals = [float(cfg[k]) for k in ("vmin", "vmax") if cfg.get(k, "") != ""]
                 if not np.isfinite(vals).all() or (len(vals) == 2 and vals[0] >= vals[1]):
                     raise ValueError(f"Colorbar {i+1}: invalid color limits.")
+                if i == 0 and self.plot.colorbar_scales:
+                    is_log = s.get("color_scale") == "Log"
+                else:
+                    is_log = i < len(colorbars) and isinstance(colorbars[i].norm, LogNorm)
+                if is_log and any(v <= 0 for v in vals):
+                    raise ValueError(f"Colorbar {i+1}: log color limits must be positive.")
             self.plot.apply_settings(s)
         except (ValueError, RuntimeError, TypeError, IndexError) as exc:
             self.error.setText(str(exc))
             self.error.show()
             return False
+        self.refresh_colorbar_hints()
         self.error.hide()
         return True
 
 
 class PlotWidget(QWidget):
-    def __init__(self, figsize=(10, 7), redraw=None, parent=None, *, label_options=None):
+    def __init__(
+        self,
+        figsize=(10, 7),
+        redraw=None,
+        parent=None,
+        *,
+        label_options=None,
+        colorbar_scales=None,
+    ):
         super().__init__(parent)
         layout = QVBoxLayout(self)
         self.label_options = label_options or {}
+        self.colorbar_scales = tuple(colorbar_scales) if colorbar_scales else ()
         self.figsize = figsize
         self.view_settings = {}
         self.view_key = None
@@ -473,6 +513,8 @@ class PlotWidget(QWidget):
         settings = plot_defaults()
         settings.update(width=self.figsize[0], height=self.figsize[1])
         settings.update({key: default for key, (_, default) in self.label_options.items()})
+        if self.colorbar_scales:
+            settings["color_scale"] = self.colorbar_scales[0]
         return settings
 
     def select_view(self, key):

@@ -2,10 +2,12 @@
 
 **Complete user and technical reference manual**  
 Project: `IFM_Preprocessor_PyQt6`  
-Edition: port-resolved adjacent-hit and reconstructed photon-pair timing  
+Edition: signed inter-port timing, physical-pixel recovery and local response diagnostics<br>
 Scope: two-chip AdvaPIX Timepix3 detector, trigger-free `.t3p` acquisitions, PyQt6 interface, HDF5 photon-event export.
 
 > This manual describes the current modular project. It is a reference for both first-time operators and researchers who need to reproduce and defend the reconstruction methodology. Code paths and UI labels are included so that numerical definitions can be traced to their implementation. All example counts or energies identified as examples are explanatory, not newly measured results.
+
+**Experiment workflow** — [Two complete 900-second measurement states](#216-complete-900-second-object-in-and-object-out-reports) · [Signed pairs](#910-exclusive-signed-ports-and-recorded-companions) · [Physical spots](#1812-spot-stability-and-physical-loading) · [Pixel recovery](#1814-pixel-recovery)
 
 ## Contents
 
@@ -142,7 +144,7 @@ Stop if the check fails: the patch may not match your checkout or may have alrea
 ### 2.3 Quick first run
 
 1. Select one completed `.t3p` acquisition and its matching XML calibration. Keep the `.t3p.info` file alongside the raw data.
-2. Enter a charge window and maximum cluster span that are appropriate for the detector. The inherited GUI defaults are 150 ns and 250 ns. In the ESRF IFM example, 190 ns and 250 ns were used; type 190 explicitly if reproducing that setting.
+2. Enter a charge window and maximum cluster span that are appropriate for the detector. The inherited GUI defaults are 150 ns and 250 ns. For the current ESRF production analysis type 185 ns and 250 ns explicitly (Section 21.6).
 3. Enter a sensible preview time and energy interval. For the first exploratory spectrum, use a broad energy range instead of selecting only the beam peak.
 4. If you will study timing, localization or port-boundary ambiguity, enable the respective capture controls *before* reconstructing. Load the ROI JSON if applicable.
 5. Click **Reconstruct photons**. Monitor the status bar and inspect the Dataset & selection summary after completion.
@@ -348,15 +350,15 @@ The main window consists of a scrollable left-hand control panel and a right-han
 | Energy spectrum | Does the reconstructed energy distribution make sense, including rare cluster sizes? | Nominal reconstructed events, current QC cuts |
 | Photon timeline | Is the accepted count rate stable through the acquisition? | Nominal events, current QC cuts |
 | Adjacent-pixel time-walk | What time differences occur between adjacent raw hits; is the link window reasonable? | Stored all-hit distribution or raw pairs in selected regions and times |
-| Detector image | Where are accepted reconstructed photons localized? | Nominal events, current QC cuts |
-| Photon-Pair Timing and Resolution | Which short-delay pairs survive reconstruction in each spatial class? | Nominal clusters, refreshed time interval, optional energy selection and independent-arrival reference |
+| Detector image | Where are accepted photons localized, and which physical pixels record hits? | Reconstructed events with QC cuts or original T3P hits with the preview time cut |
+| Photon-Pair Timing and Resolution | Which pairs survive reconstruction, how does signed inter-port g² behave and how stable is output D? | Nominal clusters, refreshed time interval, optional energy selection and independent-arrival reference |
 | Spatial Energy Spectra | Are spectral shapes and cluster multiplicities different in particular pixels or ports? | Nominal representative positions; independent spectrum range |
 | Localization Diagnostics | How often do distinct pixels have competing maximum energies? | Optional captured constituent information |
 | IFM Port Diagnostics | Could localization ambiguity change port membership or port counts? | Optional captured constituents and ROI geometry |
 | Port Occupancy Sensitivity | Does uncertain port membership change detected photon-number statistics? | Captured sparse alternatives plus nominal event times |
 | PNR Validation | Are there high-energy/long-span clusters or locally elevated coincidence risk? | Nominal events and optional repeated-hit capture |
 | Charge Window Sensitivity | Do counts, energies and occupancy change when the link window changes? | Controlled raw reconstruction sweep |
-| Dead Time and Local Flux | How heavily are individual pixels loaded, and what does a recovery model predict? | Original raw pixel-hit stream |
+| Dead Time and Local Flux | How heavily are individual pixels loaded, and what does a recovery model predict? | Original raw pixel-hit stream and separate representative-photon comparisons |
 | ROI Size Sensitivity | How sensitive are accepted flux and occupancy to the software-defined aperture size? | Nominal reruns with alternative ROI capture |
 
 ### 5.2 Sidebar: 1 · Input files
@@ -406,6 +408,8 @@ Click **Refresh all QC plots** after edits. The four ordinary QC plots are updat
 Time and energy endpoints are inclusive for event selection, whereas histogram bins are conventionally left-closed/right-open except for the last energy bin. The main energy and stored time-walk plots allow up to 10,000 bins; the final bin can be shorter if the requested width does not divide the range evenly. Timeline bins use the timeline's own histogram construction. Counts per bin are not automatically converted to counts per second or counts per keV. To compare spectra acquired with different bin widths, use compatible binning or normalize explicitly.
 
 If neither timing nor localization capture is present, a newly reconstructed contiguous dataset uses the active-window end for the initial preview, and wall-clock mode uses recorded event endpoints. Subsequent ordinary preview bounds are clipped to the available plot bounds. When optional capture is enabled, its frozen time/energy cuts are retained. Enter your intended time interval before reconstruction if captured diagnostics must describe that exact selection.
+
+The **Raw physical pixel hits** view in **Detector image** follows the refreshed time bounds with an exclusive upper endpoint. The reconstructed-energy controls have no effect on that view. Check its displayed interval and active duration before comparing rates (Section 10).
 
 ### 5.5 Sidebar: 4 · Optional photon timing diagnostics
 
@@ -751,19 +755,119 @@ with open("photon_pairs.csv", encoding="utf-8", newline="") as source:
 
 Use `left_ns`, `right_ns`, `measured`, `density_per_ns`, `expected` and `observed_over_expected`. Metadata records the acquisition names, offset and exposure, counts and rates, selection and energy validity, ROI geometry and layout, boundary rule, exact ties, version, warnings, actual window, global recommendation and maximum span. Per-file ordered rate products allow independent recomputation of the expected curves. The consolidated QA snapshot includes completed pair calculations. Neither format writes individual pairs or changes the production photon HDF5.
 
+### 9.10 Exclusive signed ports and recorded companions
+
+**Source** — `analysis/pair_histograms.py`, `analysis/pair_timing.py`, `analysis/port_correlation.py`, `ui/pair_panel.py`, `ui/pair_plot.py`.
+
+The original F curve in Section 9.5 already requires P2 and P5. It answers a question about absolute separation. To investigate which output led, or to ask how often **one reference detection** has company, check **Exclusive signed ports + output D**. This switches the same photon panel to one ordered choice of ports. It leaves the normal A–G calculation available by unchecking the box. Save each result before switching. The region checklist and custom rectangles are inactive in signed mode. Membership comes from the chosen JSON layout. Both ports must exist and must differ.
+
+| Control | Scientific effect |
+| --- | --- |
+| All acquisitions / filename | Pool file-local measurements or inspect one file. To restrict the dataset to a different subset, choose those files at input. |
+| Population | Same three reconstructed populations as Section 9.5. **All clusters** includes invalid energy. **Valid only** removes unresolved energies without a numerical range. |
+| Object Out / Object In | Selects geometry. Choose explicitly for different layouts. A shared layout can also be labeled for the appropriate state. |
+| Reference port i / Comparison port j | Integers 1–6. Defaults 2 and 5. Reversing them changes the sign of the delay and changes the conditioning population. |
+| Negative extent (ns) / Max delay (ns) | Enter positive magnitudes L and U for the range [−L,U). L may be zero. Defaults 1,000 ns per side. Each extent is limited to 1 ms. |
+| Bin width (ns) | Default 1.5625 ns. Start bins at zero and step out in either direction, shortening the two outer bins as needed. The positive extent must contain at least one width. Maximum 20,000 bins combined. |
+| Full window T (ns) | Default 20 ns. Both companion tests use this **duration**, independently of L, U or plot zoom. Range 0.001 to 1,000,000 ns. A tolerance of ±20 ns requires entering 40 ns. |
+| D integration (s) | Positive time bin width for the four-output test. Default 10 s. |
+| Rate block (s, 0 = file) | Zero fits separate stationary rates in each acquisition. A positive value fits a slower rate profile as in Section 9.11. |
+
+Enter the desired aligned time interval and energy bounds in the main sidebar and **Refresh all QC plots**. Click **Calculate photon pairs**. The two selected representative positions must belong to the corresponding ROIs, with both timestamps in the inclusive preview interval. A hit constituent in another port cannot supply a second photon. The signed delay is
+
+```math
+\tau=t_j-t_i.
+```
+
+A negative delay places the comparison event first. A tie contributes once to the bin starting at zero. All distinct cross-port combinations in a bin contribute to its count, even when one event occurs in several combinations. The bounded scan links to preceding events of the opposite port, keeps a short active history between input chunks and resets at every acquisition. No artificial pair crosses a contiguous stitching boundary. Actual work still depends on flux and delay horizon.
+
+- **Pair counts** plots the absolute histogram. **Overlay independent Poisson** adds the expected histogram on the same scale. **Unit-area density** retains the Section 9.6 shape comparison. **g² · Observed / expected** plots the ratio defined below with a unity guide. These are three views of the same bins. **Log delay** uses a symmetric logarithmic scale with a linear region around zero of one bin width. **Log y** hides zero ordinates. Use Auto in the plot editor for these switches. The optional positive vertical lines retain the original charge-window, span and user reference meanings. They do not define a companion interval.
+- **Counts and interpretation** gives individual rates, file exposure, exact ties, signed histogram total, warnings, and two additional tests. Each test lists pair count, unique accompanied reference events, reference count and conditional probability. The before-energy audit in this mode covers all defined ports because the four-output check shares the selection pass.
+- **Centered** accepts a comparison if `|τ| ≤ T/2`, including both tolerance endpoints on the rounded native grid. **Fixed** puts both timestamps in the same left-closed window of duration T starting from the file's selected gate origin. Compute the integer window index by flooring elapsed time divided by T. This includes the last partial group and respects the inclusive photon selection even at the cut endpoint. The window grid restarts per file. Window indices are computed only for observed events. The companion scan maintains counts and already-credited reference flags across chunks.
+- Both tests use all selected reference events as their denominator. Gate edges truncate available companions. The fraction describes recorded company in the available selection, with no extrapolation outside the gate. Unlike the complete-window occupancy in Section 15.4, this answers a question conditional on an **event**, including an event in a partial window. No reference events gives an undefined probability.
+
+For example, if 100 distinct P2 events include two with one P5 companion each and a third with four companions, there are six pairs but three accompanied references. The conditional probability is 3/100. Reusing a P5 companion for different P2 events is allowed. The histogram total can differ from either test because its range and endpoint rules are independent. A fixed boundary can split two nearby detections, and two detections far apart in one fixed window can fail the centered test.
+
+### 9.11 Exposure normalization for ordered ports
+
+Let C be the signed histogram. Use the observed rates of each selected port separately in each configured active gate intersected with the preview. There is **no factor of two**. In a continuous gate of length A the geometric overlap at signed delay τ is `max(A − |τ|, 0)`. For independent uniform arrivals the expected count is the rate product times the integral of this overlap over the bin. For the actual quantized comparison let h be the ToA tick in seconds, u and v the reference and comparison slots, and w the duration available in each slot. The application uses the discrete equivalent
+
+```math
+E_k=\sum_{\text{files}}\sum_{u,v}
+  \mathbf{1}\{(v-u)h\in B_k\}
+  r_i(u)r_j(v)w_u w_v,\qquad
+g^{(2)}_{ij}(B_k)=C_k/E_k \quad (E_k>0).
+```
+
+Use consistent time units in this equation. For A = nh + f with n whole ticks and remainder f, the zero-lag weight is `n h² + f²`. The two streams are distinct even in the same slot. At nonzero lag of magnitude m ticks the weight for **each sign** is `h max(A − mh, 0)`. These weights sum to A² over all signed lags. The implementation integrates integer tick ranges analytically. As in Section 9.7 the model anchors the ideal grid at the selected gate start. The phase of a partial edge slot is approximate. Noncommensurate bin widths and sparse observations can produce very uneven expected counts.
+
+With positive **Rate block**, full blocks must span the larger plotted lag magnitude and contain a whole number of native ticks. The first starts at the gate origin. The last may be shorter. Estimate each block rate by count divided by actual block duration, including empty blocks. Retain cross-block pairs **within** the acquisition in the data and reference. For a positive lag m, a full earlier block and the next block of length b contribute boundary weight `h min(mh,b)` times the earlier reference rate and later comparison rate. Negative lag interchanges the rate roles. No lag can cross two internal boundaries at the permitted block size. At most 20,000 blocks or D bins per acquisition are allowed. Use blocks long compared with the correlations of interest and sufficiently populated for rate estimation. Very short blocks can fit away real structure. Bunch timing within a block remains unmodeled.
+
+Sum expectations before dividing. This prevents a high-rate acquisition from being modeled using a product of pooled mean rates. Undefined ratios are null. Missing, zero or inconsistent exposure retains the safeguards in Section 9.7. Save **all series · JSON / CSV…**. The signed report uses the existing photon schema with `settings.cross`. Read `measured`, `expected`, and `observed_over_expected` (the normalized g² itself) in `series[0]`. JSON includes `companions` and each file's `reference_blocks`, counts and definitions. CSV keeps aggregate metadata on its first comment line.
+
+**Physical scope.** P2 and P5 occupy different chips in this experiment. Independent rollover checks cannot establish relative chip phase, synchronization jitter or the absence of shared readout losses. Compare signed features with the acquisition warnings, alternative cuts and independent timing information. A constant independent thinning of each stream can multiply both the cross moment and the product of the means by the same factor, leaving normalized g² unchanged in expectation. Absolute coincidences and companion probabilities still change. Rate-dependent losses, correlated inefficiencies, reconstruction and common source fluctuations violate simple cancellation arguments. An absorbed or otherwise unrecorded photon leaves no recoverable companion timestamp here.
+
+### 9.12 Output D
+
+The signed calculation also counts P2, P5, P3 and P6 independently of the chosen correlation pair, using the **same** time, energy and layout selection. All four definitions must exist. The combined value is computed from summed counts. Read the pooled and per-file counts and estimates under **Counts and interpretation**. **Output D** plots the bin value at its aligned midpoint, restarting integration per acquisition and including the final partial bin. Internal boundaries go to the later bin. The final bin includes the selected upper photon endpoint. Time bins need known usable exposure. **Export D time bins…** offers a CSV with filename, start/end seconds, four counts, D and counting sigma, or the full signed JSON.
+
+```math
+D=\frac{N_2/N_5}{N_3/N_6},\qquad
+\sigma_D\simeq D\sqrt{1/N_2+1/N_5+1/N_3+1/N_6}.
+```
+
+This is first-order propagation for positive, independent Poisson counts. It can be poor for small counts and excludes systematic uncertainty, drift, filtering and correlations. Zero N5, N6 or N3 makes the specified nested ratio undefined. With positive denominators and zero N2 the displayed point is zero with no uncertainty estimate. Undefined bins are absent from the figure and retained in exports. Object-in data can test approximate agreement of blade-3 splitting ratios under comparable illumination, aperture and detector conditions. P2 and P5 interfere for object-out. Unity is neither required there nor a validation of detector linearity anywhere. P1 remains a downstream normalization choice.
+
+### 9.13 Blocked arm · model
+
+Open the independent **Blocked arm · model** subtab. Enter **Blocked-arm flux (photons/s)** from an external estimate, optionally bracketing it with lower and upper fluxes. Leave the flux blank until an estimate exists. The panel has no data-derived flux default. Enter the **full interval (ns)** and comma-separated required no-additional-photon percentages (default 99, 99.9, 99.99). Click **Predict**. Assuming a homogeneous Poisson process of additional blocked-arm arrivals independent of the conditioning dark-port detection, for T in seconds,
+
+```math
+P(N_B=0\mid\mathrm{dark})=e^{-\Phi_B T},\quad
+P(N_B\ge1\mid\mathrm{dark})=1-e^{-\Phi_B T},\quad
+\Phi_{B,\max}=-\ln(q)/T.
+```
+
+Here q is the required percentage divided by 100. The maximum is the highest assumed flux satisfying `P(none) ≥ q`. Bounds are scenarios, not confidence intervals. **Vary duration** holds the central flux fixed and spans zero to twice the input duration. **Vary flux** holds duration fixed and spans zero to twice the largest entered flux. Both curves give the model probabilities. **Save model JSON / CSV…** saves all inputs, point predictions, limits and sweeps in JSON or both sweeps in CSV. The model is separate from the QA snapshot. No blade equality, source strength or attenuation is inferred. The synchrotron filling pattern or conditioning on source fluctuations can invalidate the homogeneous independent assumption. These predictions cannot correct measured g² or establish an incident single-photon regime by themselves.
+
 ---
 
 ## 10. Detector image
 
 **UI tab:** `Detector image`  
 **Default plot title:** Detector Image (energy range appended)  
-**Source:** `analysis/histograms.py::compute_qc`, `ui/plots.py`.
+**Source:** `analysis/histograms.py::compute_qc`, `analysis/raw_image.py`, `ui/detector_image.py`, `ui/plots.py`.
 
-The detector image is a 512 × 256 histogram of representative photon positions after the main export cuts. Internally the hit map is indexed by x,y and transposed for plotting with y increasing upward (`origin='lower'`). The color scale is `log10(counts + 1)`; zero counts are displayed at zero and one count at log10(2). It is not a linear flux map or a probability density. To compare absolute intensities, use numerical counts or consistent axes/color limits, not the apparent brightness alone. The plotted main image has extent [0,512] × [0,256]; pixel-center conventions are handled explicitly in the specialized ROI plots. Use the integer pixel fields or Spatial Energy Spectra map picker for accurate ROI boundaries, not a visual guess from the main image axes.
+### 10.1 Reconstructed photon events (default)
+
+The detector image is a 512 × 256 histogram of representative photon positions after the main export cuts. Internally the hit map is indexed by x,y and transposed for plotting with y increasing upward (`origin='lower'`). The default color scale is `log10(counts + 1)`; zero counts are displayed at zero and one count at log10(2). In **Plot settings… → Colorbar 1 → Color scale**, you can switch between `Log10(counts + 1)`, `Log` (logarithmic `LogNorm` on counts with zero-count pixels masked), and `Linear` (untransformed counts). To compare absolute intensities, use numerical counts or consistent axes/color limits, not the apparent brightness alone. The plotted main image has extent [0,512] × [0,256]; pixel-center conventions are handled explicitly in the specialized ROI plots. Use the integer pixel fields or Spatial Energy Spectra map picker for accurate ROI boundaries, not a visual guess from the main image axes.
 
 This image is useful for locating the six IFM outputs, checking beam spot geometry, identifying background/hot regions and inspecting unexpected changes between measurements. The image counts each reconstructed photon once, regardless of cluster size. It is not a raw pixel occupancy image: charge-sharing energy in a neighboring pixel does not add a second plotted event. A bright pixel with many events can reflect real illumination or a detector problem, and a dark pixel can be unilluminated rather than defective.
 
 Inspect the same image with broad and narrow energy cuts to see whether background or spectral tails are spatially localized. Remember that a narrower cut may remove poorly reconstructed events and thereby change the apparent beam footprint. To get the spectrum of one spot or compare pixel groups, use Spatial Energy Spectra. To understand localization ambiguity near a port edge, use IFM Port Diagnostics; the image alone cannot tell whether a cluster had a competing pixel outside its nominal region.
+
+### 10.2 Raw physical pixel hits
+
+1. Select the intended T3P acquisitions, choose the alignment and run **Reconstruct photons**. This supplies the file list, acquisition offsets and preview controls. For three contiguous 300 s exposures set **Start time (s)** to 0 and **End time (s)** to 900. Click **Refresh all QC plots** after editing the fields.
+2. Open **Detector image** and switch **Reconstructed photon events** to **Raw physical pixel hits**. Choose **All acquisitions** or one file. A single file keeps its original aligned offset. For example, the second contiguous file in this example occupies [300,600) s.
+3. Click **Calculate raw image** if no matching map appears. Check the interval, source, hit total and active seconds above the image. **Reread raw image** forces a new scan. **Cancel** stops at a file or counting checkpoint. The current file read and timestamp sort can take time to finish.
+4. Choose **Raw counts** for the number of recorded hits at each physical pixel or **Raw rate (hits/s)** for counts divided by selected active seconds. Under **Plot settings… → Colorbar 1 → Color scale**, **Linear** displays all values and **Log** masks zeros while retaining the same physical units. Each quantity and the reconstructed view retain their own plot settings. Use the usual axis controls, zoom, pan and figure save controls.
+5. With a port JSON loaded, change **No ROI overlay** to **Object Out ROIs** or **Object In ROIs**. Both populations use the same detector orientation and optional port outlines. Each integer pixel (x,y) fills [x,x+1) × [y,y+1) on this image. The overlay follows the exclusive upper ROI bounds. Changing it leaves the full map and totals intact.
+
+Each valid T3P record in the selected gate contributes one count at its original matrix index. For example, four constituent hits in four different pixels give one raw count at each. An accepted cluster gives one entry at its representative position in the reconstructed view. The raw scan includes zero ToT records, hits with unsuccessful calibration, hits outside the reconstructed-energy window and hits in clusters of any size. A rejected cluster can therefore contribute to the raw image. The reader stops on malformed records, inconsistent chip flags or indices outside the detector geometry. These errors invalidate the read and are separate from photon selection.
+
+**Time gate and denominator.** For refreshed aligned bounds [S,E), acquisition offset o and configured duration D, the local gate is [max(0,S−o), min(D,E−o)). A hit exactly at the upper edge is excluded, as for the **Preview time cut** in Dead Time. The production photon selection retains its inclusive time endpoints. A cluster crossing the time cut can have some constituent hits outside the raw gate. In wall-clock mode check the refreshed endpoints carefully. The ordinary preview can be clipped to the first and last reconstructed timestamps (Section 5.4).
+
+```text
+active seconds = sum over selected files of max(0, min(D,E−o) − max(0,S−o))
+raw rate(x,y)  = recorded hits(x,y) / active seconds
+```
+
+Gaps between files contribute zero seconds. The denominator includes quiet portions of each selected exposure. There is no subtraction for pixel busy time. With missing duration the time cut can still select records by their timestamps. If any contributing exposure lacks a duration or has a clock warning, or if the active duration is zero, only counts are available. Read the reason above the plot before interpreting the time selection.
+
+**Computation and reuse.** The tab can reuse the in-memory Dead Time **Preview time cut** hit map from the same reconstruction when the selected files, alignment, offsets, durations and time bounds match. Otherwise a background worker uses the same guarded `raw_files` reader and `detector_map` orientation. It counts matrix indices in blocks, releases the acquisition arrays before reading the next file and skips the recovery calculation. No Dead Time run is required. A new reconstruction, file selection or refreshed time range invalidates the image. Energy-only changes leave it available. The display never replaces the reconstructed QC map, the Spatial Energy Spectra input or HDF5 `/qc/hit_map`.
+
+The raw image measures observed electronic loading. A high count can reflect charge sharing or other sources of triggers. A saturated pixel may undercount and lose its rank as the brightest pixel. Neither image alone determines the incident flux or the number of missing photons.
 
 ---
 
@@ -1297,11 +1401,11 @@ where T_q is raw ToT in counts, default c_tick = 25 ns, and c_overhead = 475 ns.
 | --- | --- |
 | Acquisition | All or one file. |
 | Population | Full raw exposure or preview time cut (no energy cut). Both calculated. |
-| Fixed recovery overhead (ns) | 475. |
-| Raw ToT clock tick (ns) | 25. |
-| Same-pixel gap bin (ns) | 25. |
-| Gap histogram maximum (ns) | 10000. |
-| Timing tolerance for short-gap flags (ns) | 3.125; accounts for small comparison discrepancies when flagging, not for shortening busy intervals. |
+| Fixed overhead (ns) | 475. |
+| Raw ToT tick (ns) | 25. |
+| Gap bin (ns) | 25. |
+| Gap maximum (ns) | 10000. |
+| Flag tolerance (ns) | 3.125; accounts for small comparison discrepancies when flagging, not for shortening busy intervals. |
 | Calculate raw hit diagnostics | Rereads raw hits, calculates both populations and maps. |
 | Log count / color scale | Initially enabled. |
 
@@ -1364,6 +1468,113 @@ The numerical summary includes raw hits, gaps and overflow, short/overlap flags,
 ### 18.11 Interpretation and hardware limitations
 
 The simple dead-time model assumes independent stationary would-be raw pixel triggers, a nonparalyzable response, initially live pixels, and the chosen ToT/overhead convention. Synchrotron bunching, correlated charge-sharing hits, readout congestion, threshold effects, saturated/incomplete pulses, time walk, timing errors, unobserved previous history and nonstationarity can violate these assumptions. A reported low modeled loss does not prove that photons were detected with unit efficiency; a large estimate is evidence to investigate the operating regime, not an experimentally measured loss correction. Separate hardware dead time from the event separation achievable by spatially multiplexed pixels. Compare actual local rate and coverage for both bright and dark ports; do not rely solely on a detector-wide average.
+
+### 18.12 Spot stability and physical loading
+
+**Source** — `analysis/dead_time_diagnostics.py`, `analysis/spot_stability.py`, `ui/dead_time_panel.py`, `ui/loading_panel.py`, `ui/loading_plots.py`.
+
+**Maps only** retains the two original raw populations and their port summaries. For segmented results load the port JSON and choose **Maps + Object Out spots** or **Maps + Object In spots** before clicking **Calculate raw hit diagnostics**. The extra calculation shares the map reread. It covers every defined port in that layout. Loading the geometry after reconstruction is sufficient for these post-reconstruction statistics.
+
+| Control | Meaning |
+| --- | --- |
+| Acquisition | All selected files or a single filename for both map and pixel calculations. |
+| Segment (s, 0 = file) | Default 10. Enter 1, 10, 30, 60 or another positive duration, or 0 for the selected part of each acquisition. Restart at each file's selected gate. Retain the last partial segment with its actual exposure. |
+| Extra padding (px) | An integer 0–32 on each side of each ROI. Zero gives the original boxes. With padding 2 the region list includes both P1 and P1 +2, and similarly for other defined ports. Clip at the assembled image edges. Overlapping padded boxes are independent views. Never sum their counts as disjoint ports. |
+| Photons · preview energy / valid, no range / all clusters | Selection for **representative localizations only**, using the three energy conventions in Section 9.5. No raw hit disappears because of this selector. |
+| Spot stability → region and plot | Change the cached port, padding choice and view. **Use peak pixel** copies the observed global winner to the pixel controls. |
+| Numbers and coverage | Read totals, physical coordinates, chip and zero-based local matrix index, hit shares, rates, coverage and flagged histories. The segment list includes start, end, coordinates, unreliable leads, two rates and centroid. |
+| Save report JSON… / Save JSON / CSV… | The map button and spot JSON both save the full dead-time report with all computed regions. CSV on the spot view gives a pixel table for maps, segment-by-pixel rows for time views, or rate-group counts and fractions for distribution views. |
+
+**Spots and Pixel recovery always use refreshed preview time**. The Full raw exposure / Preview time cut switch on **Plots** only changes the original maps, pooled gap view and their summary. The spot calculation intersects each configured file exposure with the half-open preview. It uses that same half-open gate for representative photons so that the two segment tables align. A photon exactly at the upper time cut is therefore excluded here even though the production HDF5 cut is inclusive. Neither energy validity nor a port membership test on a cluster filters raw hit counts. Inspect clock warnings even if nominal durations are known. Without usable exposure a spot time series is unavailable.
+
+For each region of M pixels let Hₚ be the physical records at pixel p, H their total and A the sum of intersected exposures. The individual rates are Hₚ/A, the total rate is H/A and the per-pixel mean is H/(MA). The median and maximum use all M rates, including zeros. The winner maximizes observed Hₚ. Its fraction is Hₚ/H. The same calculation on each segment uses its own exposure and total. For every pixel the report stores a separate count and rate of photon candidates whose **representative** pixel is p. These populations can differ for charge sharing, finite energy selection and changes in representative position. A neighboring hit might affect a cluster assigned inside the aperture. A spatial coincidence alone cannot identify such a constituent.
+
+**Tracing the peak to the physical records**
+
+1. `core/t3p_reader.py::load_advacam_t3p` returns acquisition-local times, raw ToT and physical matrix indices. `analysis/dead_time_diagnostics.py::raw_files` selects the files and supplies the exposure and preview gates. `capture` collects physical counts, gaps and the union of modeled busy intervals clipped to the gate. Earlier hits in the same file can contribute recovery history without adding to the selected hit count.
+2. In `analysis/spot_stability.py`, `SpotAccumulator.add` passes those original indices to `_raw_bins` and verifies the summed segment counts against `capture`. Its separate `_photons` path collects representative positions. `SpotAccumulator.finish` computes physical rates and calls `stability`, which uses `hottest` on pooled and per-segment raw counts. The segment wins, hit fractions and centroid all use those physical counts. The maximum count and maximum rate identify the same pixel because all pixels in the box share the exposure.
+3. **Use peak pixel** calls `LoadingView.winner` for the selected region, including any chosen padding. `DeadTimePanel.pick` copies that winner's physical x,y into **Pixel recovery**. `analysis/pixel_recovery.py::pixel_report` inspects hits for the selected matrix index in each acquisition. Model eligibility affects the loss estimate only. A flagged pixel can still win.
+4. `comparison_input` and `compare_spots` preserve each measurement's raw winner and look up both physical coordinates in both raw maps. To verify a winner visually choose the same acquisitions and preview in **Detector image → Raw physical pixel hits**, then inspect the appropriate box. A representative photon peak can be elsewhere.
+
+| Plot | How to read it |
+| --- | --- |
+| Raw hit rate map | Hz of physical triggers observed at each detector x,y. Check the nominal box and its padded neighbor pixels. A compressed response can change which pixel appears brightest. |
+| Representative photon rate map | Hz of representative cluster positions under the selected photon rule. Compare spatial support with the physical map. |
+| Hottest segment frequency | Number of nonempty segments won by each pixel. A partial segment has one vote. Ties are resolved in increasing y then x order and flagged. |
+| Hottest coordinates | Separate x and y versus aligned segment midpoint. Red crosses flag uncertain leads. Empty segments have no winner. |
+| Hottest and global peak rate | Segment maximum Hz and rate at the one pixel that maximizes the pooled raw counts. A change in their separation can indicate motion, tied peaks or noise. |
+| Pixel hit fractions | Each column is one chronological segment. Each row gives a physical pixel's share of the region's raw hits. Empty columns are undefined. Up to 32 rows use x,y labels, otherwise use the zero-based y-then-x table order. Use the exported start/end times to locate file gaps. |
+| Raw centroid | Two axes show ΣHₚ xₚ/H and ΣHₚ yₚ/H per segment at aligned midpoints. These are weighted means of detector coordinates, sensitive to clipping and background. Empty segments have no centroid. |
+| Raw and representative rates | H/segment duration and representative candidates/segment duration, both in Hz. Changes in hit multiplicity or energy acceptance can move one series without an equivalent change in the other. |
+| ToT by ROI raw rate | Raw pulse population in groups of 16 ToT counts, starting at count 0. Multiply group edges by the configured clock tick. |
+| Cluster size by ROI raw rate | Representative clusters in sizes 1 through 9 and an inclusive 10+ category. |
+| Energy by ROI raw rate | Valid reconstructed summed energies in 1 keV bins on [0,60), with underflow and overflow. In all-cluster mode unresolved candidates enter localization and size counts but cannot supply a valid energy. A narrow cut can conceal changes outside the accepted band. |
+
+The last three plots use equal-width groups of the observed segment rate, up to ten groups (one for a constant rate). Pool the counts of all segments in a group and divide by the column sum to compare shapes. Empty columns are blank. The group counts and number of segments are exported. In the CSV, group indices start at zero. For energy, 0 is underflow, 1 through 60 are [0,1) through [59,60), and 61 is overflow. Sorting by an observed rate shares counting noise with the response. Differences in beam population, phase, selection, spot drift and charge collection can all mimic nonlinearity. No other port supplies calibrated incident flux. Aligned start/end and acquisition index allow a later independent flux record to be joined to these segment counts with a verified time origin, exposure and attenuation.
+
+**Uncertain leads.** Let a and b be the highest and second-highest observed counts. A lead `a − b ≤ 2√(a+b)` is flagged using the scale of a difference of independent Poisson counts. An empty segment is flagged without assigning a winner. This screening convention ignores the selection of the maximum among many pixels, correlations, shared charges and departures from Poisson behavior. It gives no calibrated confidence level. A persistent lead can coexist with saturation. Compare centroid, absolute rates, coverage and neighboring shares before attributing apparent motion to optics.
+
+### 18.13 Investigating a low eligible-hit fraction
+
+The recovery model in Sections 18.6–18.9 is unchanged. If a single saturated ToT of 1023 or a single accumulated-interval overlap beyond tolerance occurs before the gate closes, the model excludes **all selected hits on that pixel in that acquisition**. A large population thus gives many opportunities to fail the history check. For example, a single incompatible overlap on a pixel contributing 80% of one port's hits can remove that entire 80% from that file's model estimate. The example illustrates the rule, without assigning a cause to a real dataset. The pixel continues to contribute to observed rate, busy union and spot stability.
+
+Read **Spot stability → Numbers and coverage**. For every excluded pixel and file compare saturation/overlap flags through the cut with the flags inside the cut, the number of selected hits and the busy seconds versus gate duration. The four disjoint `excluded_hits` categories count all affected **hits**, grouped by saturation history alone, overlap history alone, both flags, or no positive live time without either flag. `pre_cut_flags_only` is a subset where the flags were entirely before the selection and positive modeled live time remained. Do not add this subset twice. Hit coverage is eligible selected hits divided by selected hits. The original map reports eligible seconds separately. The two can differ dramatically for a concentrated beam. Look for repeated coordinates and compare the same physical channel between files, without relaxing a tolerance to force a higher coverage number.
+
+### 18.14 Pixel recovery
+
+Choose **Detector x** (0–511) and **Detector y** (0–255), click a pixel in a detector map under **Plots** or a coordinate map under **Spot stability**, use **Use peak pixel**, or copy a comparison peak as in Section 18.16. Disable Pan and Zoom before picking. The optional **trigger Hz** is an external estimate of an underlying single-channel trigger rate. Leave it blank if unknown. Click **Inspect pixel · preview time**. This separate background reread inspects that physical channel on the **current** dataset, even when the coordinates came from a different saved measurement. It works without a port file. Save each result before changing pixel, rate, acquisition, model parameters, segment length or preview.
+
+The gate and initial history follow Section 18.3. For successive recorded hits i and i+1 on this channel in one file, assign the gap to the segment containing i+1. Use the **preceding** ToT.
+
+```math
+\Delta t_i=t_{i+1}-t_i,\qquad
+\tau_i=\mathrm{ToT}_i\,c_{\rm tick}+c_{\rm overhead},\qquad
+t_{\rm live,i}=\Delta t_i-\tau_i .
+```
+
+All three quantities use ns in the export. A negative available time means the next recorded hit preceded the modeled recovery. The previous-pulse test and accumulated-union-overlap test are distinct, with the same flag tolerance as before. An incoming gap and part of a busy interval may originate before the time cut. Segment boundaries retain history, file boundaries reset it. The last hit supplies a pulse duration but cannot supply an outgoing gap without an observed successor.
+
+**Numbers and coverage** includes hit count, observed rate, busy fraction, gap mean, 1st, 5th, 50th, 95th and 99th percentiles, mean/median ToT and recovery, overlap/short-gap/saturation totals, eligible hits and seconds, both coverage fractions, file warnings and model predictions. Percentiles use linear interpolation between order statistics and include gaps beyond the display limit. Up to 500,000 gaps are handled directly per accumulator. Above that, multiplicities at distinct native tick separations give the same order statistics without a growing list of hits. The new gap statistics, density and available times round differences to the nearest 1.5625 ns to remove floating subtraction noise. The original histogram and consistency flags retain the original floating comparison rules.
+
+| Plot | Population, axes and purpose |
+| --- | --- |
+| Raw hits by segment | Counts versus midpoint. A short final segment can have fewer counts at the same rate. Segment Hz is in the export. |
+| Inter-hit gaps | Existing same-pixel bin width and maximum applied to this channel. Switch **Log gap** to use a logarithmic x-axis through positive bin centers. **Log y / density** changes counts or the density color scale. Inspect overflow in the summary. |
+| ToT pulse / Nominal recovery | Counts at each of the 1,024 possible pulse durations or the same durations shifted by the overhead. The maximum code is retained and flagged. |
+| Available time after recovery | Counts of signed available times on a symmetric log time axis. Negative values occupy linear bins down to minus the longest nominal recovery, nonnegative times have a first bin to one tick then logarithmically spaced bins. Bin widths vary, so a constant density would not plot as flat counts. Exponential curves integrate over those same bins. |
+| Recovery vs subsequent gap | 128 × 128 count density, recovery ns on x and subsequent gap ns on y up to the configured gap maximum. Long separations outside this display are included in the percentiles. |
+| Busy fraction | Union length inside each segment divided by segment exposure. A pulse can occupy more than one segment even when the later segment contains no hits. |
+| Gap percentiles | 5th, median and 95th percentile in ns versus midpoint, undefined without an incoming gap. |
+| ToT by pixel raw rate | Same 16-count groups and rate grouping as Section 18.12 for this physical channel. |
+| Additional trigger prediction | Hit-weighted model probabilities from Section 18.15. Missing estimates are omitted. |
+
+**Save JSON / CSV…** in this view saves `ifm.pixel_recovery` with parameters, files, coordinates, segment tables, pulse and gap statistics and model scope, or the table underlying the displayed plot. Nonnegative timing curves use actual bin boundaries in the CSV. Without configured exposure the raw hit and gap summaries remain usable but exposure-dependent trends and rates are unavailable.
+
+### 18.15 Probability of a further potential trigger
+
+Under independent homogeneous Poisson arrivals at a pixel, the probability of at least one potential additional trigger in a nominal recovery of τᵢ seconds is `1 − exp(−λ τᵢ)`. Evaluate this over **all recorded ToTs** in the selected gate using the exact per-file pulse histogram, including the final hit's full nominal duration. Busy fractions instead clip the union at gate boundaries. With nₐₖ hits at ToT code k in file a,
+
+```math
+\bar P=\frac{\sum_{a,k}n_{ak}\,[1-\exp(-\lambda_a\tau_k)]}{\sum_{a,k}n_{ak}}.
+```
+
+In general this differs from evaluating the formula at mean ToT. A saturated code can underrepresent the true duration. The histogram is itself conditional on a recorded hit. Results use the following rates.
+
+| Key | Definition and coverage |
+| --- | --- |
+| `observed_reference` | Recorded physical hit count divided by selected known file exposure. A reference approximation, potentially depressed by losses. |
+| `supplied` | Optional external Hz used for each acquisition. The underlying input remains an assumption even when the nominal recovery model fails. |
+| `inferred_nonparalyzable` | For an eligible pixel/file with hits and no timing warnings, use n/(A−B) = λobserved/(1−f), with A in seconds, B clipped union busy seconds and f = B/A. This is consistent with the original n f/(1−f) loss proxy. |
+
+The inferred rate treats the observed live exposure as available to a stationary Poisson process and assumes missed triggers do not prolong recovery. No inferred rate is reported with unknown exposure, incompatible history, no live time or any file timing warning. The original eligibility statistics remain visible even where the stricter timing check suppresses inference. A pooled prediction cannot silently discard unsupported files with hits. No hits gives no pulse-weighted prediction. Inspect the individual file rates before interpreting a pooled result. Very little live time or very few hits can make the estimate unstable even when computable.
+
+For model consistency, a positive rate λ predicts exponential waiting after recovery. In each nonnegative interval [a,b) in seconds the reference count is the number of observed nonnegative waits in that file times `exp(−λa) − exp(−λb)`. Sum the file contributions. Negative waits remain visible but receive zero expected count. There is no finite-gate censoring correction, formal fit significance or independent estimate of missed triggers. The synchrotron bunch pattern, time walk, saturation, unknown prehistory, changing rates and readout constraints can invalidate this approximation. A deficit of short recorded gaps can arise precisely because a channel was unavailable. It cannot exclude additional incident photons. Loss of a constituent may change energy, localization or cluster acceptance without eliminating the reconstructed photon. No correction is applied to any production count.
+
+### 18.16 Compare JSON and performance
+
+Save one **Dead Time** JSON with spot statistics for each physical configuration. Open **Compare JSON**, click **Load A JSON…** and **Load B JSON…**, and choose a common region. Use the standalone map/spot reports, not a consolidated QA or single-pixel JSON. Check the source filenames, chosen layout, acquisition exposure, model and photon cuts. The comparison displays each observed winner and whether the detector coordinates match. Empty regions have no comparable winner. Different coordinates produce two groups of bars. Each group compares the raw rate of **that very same pixel** in A and B, using the full time-cut maps even outside the other ROI. The table adds absolute hits, busy fractions and eligibility. **Use A peak** and **Use B peak** copy coordinates for detailed inspection on whichever dataset is currently reconstructed. **Save comparison…** writes the selected comparison as JSON. Matching coordinates do not prove equal incident populations or linear response. Different coordinates can arise from motion, ROI definitions, fluctuations, saturation or defects.
+
+The loader retains compact comparison summaries and numerical maps without retaining either raw acquisition. The map/spot scan and individual-pixel scan each read and sort one original file at a time. Spot histograms and pixel distributions aggregate in bounded chunks. The spot and pixel segment limit is 5,000 per acquisition. Spot storage is guarded at eight million segment cells, counting selected physical pixels plus 136 histogram groups per displayed rectangle per segment. If the guard trips, increase segment length or reduce padding. **Cancel raw scan** takes effect between file reads, compiled capture passes or chunk operations. A read, sort, compilation or current pass may need to finish. Reports with full maps can be tens of megabytes. Use a distinct filename for each state and configuration.
 
 ---
 
@@ -1482,9 +1693,14 @@ The application has two different output purposes. The HDF5 is the nominal recon
 | `port_occupancy_sensitivity.json` | Port Occupancy Sensitivity | Scenario count intervals and temporal statistics. |
 | `raw_adjacent_pairs.json` or `.csv` | Adjacent-pixel time-walk → Spatial / time selection | Aggregate raw pair series, region and acquisition metadata. |
 | `photon_pairs.json` or `.csv` | Photon-Pair Timing and Resolution | Aggregate counts, rates, expected counts, ratios and definitions. |
+| `signed_ports.json` or `.csv` | Photon-Pair Timing and Resolution → Exclusive signed ports + output D | Signed pair series, companion tests, rates, warnings, output ratio and definitions. |
+| `output_ratio.csv` | Output D | Acquisition and time-resolved counts, D and counting uncertainty. |
+| `blocked_arm.json` or `.csv` | Blocked arm · model | Independent hypothetical flux predictions. |
 | `pnr_merging_diagnostics.json` | PNR Validation | High-energy/span/size histograms, maps and coincidence model. |
 | `charge_window_sensitivity.json` | Charge Window Sensitivity | Alternative-link-window results and nominal consistency checks. |
-| `dead_time_diagnostics.json` | Dead Time and Local Flux | Raw hit counts, busy intervals/model results and coverage. |
+| `dead_time_diagnostics.json` | Dead Time and Local Flux | Raw maps and coverage plus optional spot, segment, rate and eligibility statistics. |
+| `pixel_recovery.json` or `.csv` | Pixel recovery | One physical channel, actual pulse histogram, gaps, eligibility, inferred and reference predictions. |
+| `spot_comparison.json` | Compare JSON | Both observed peak coordinates evaluated on both physical maps. |
 | `roi_size_sensitivity.json` | ROI Size Sensitivity | Centered aperture geometry, counts, spectra and occupancy. |
 | `<dataset_label>_photon_reconstruction_diagnostics.json` | Main sidebar, Export consolidated QA report… | Snapshot of available diagnostic reports and selection/provenance comparison. |
 | Figure image | Matplotlib toolbar | Current view of selected plot, not a full data export. |
@@ -1538,7 +1754,7 @@ This is a suggested external archiving step, not a button or an operation perfor
 
 The `/qc` group contains the numeric QC arrays for the export selection and the all-hit neighbor timing diagnostic. The energy histograms use `energy_edges_keV`, `energy_counts`, `energy_counts_singlet`, `energy_counts_doublet`, `energy_counts_multiplet`. The last is grouped sizes 3 and larger. The exact-size main UI curves do not replace this format. The timeline arrays are `timeline_edges_s`, `timeline_counts`. The detector map `hit_map` has shape (512,256) in x,y index order, uint64 counts; plotting code transposes it for a standard image with y as row coordinate. The neighboring-pixel arrays are `neighbor_dt_edges_ns`, `neighbor_dt_counts`, `neighbor_dt_fine_counts`, with fine timing step metadata; they refer to all processed qualifying neighboring hits, not just exported photons. QC group attributes describe cuts, bin widths, recommendation and count totals. This structure preserves the compatibility of earlier analysis scripts.
 
-For the main energy selection, the sum of the total energy histogram and sum of the detector image should each equal the selected photon count, and the three legacy grouped energy arrays sum bin-by-bin to the total. Do not compare the neighboring-pair histogram sum directly to the number of photons. Its entries are raw pairs, which have a different denominator.
+For the main energy selection, the sum of the total energy histogram and sum of the **reconstructed** detector image should each equal the selected photon count, and the three legacy grouped energy arrays sum bin-by-bin to the total. The optional raw view counts physical records and has no effect on this check. Do not compare the neighboring-pair histogram sum directly to the number of photons. Its entries are raw pairs, which have a different denominator.
 
 ### 20.6 Consolidated scientific QA report
 
@@ -1552,7 +1768,8 @@ The main sidebar's **Export consolidated QA report…** gathers available result
 | `port_occupancy` | Last completed strict/nominal/inclusive temporal calculation. |
 | `merging` | Last completed PNR indicator and coincidence model report. |
 | `charge_window` | Last completed link-window sweep. |
-| `dead_time` | Last completed raw-hit loading/loss calculation. |
+| `dead_time` | Last completed raw-hit calculation including optional spot analysis. |
+| `pixel_recovery` | Optional last completed single-channel inspection. Save earlier pixels, two-state comparisons and blocked-arm predictions separately. |
 | `roi_size` | Last completed aperture-size sweep. |
 | `raw_adjacent_pairs`, `photon_pairs` | Optional, present only for completed, still cached pair calculations. See Section 9 for the separate CSV/JSON exports. |
 
@@ -1562,7 +1779,7 @@ Each entry has one of three statuses:
 - `not_computed`: capture/calculation was not performed, or its cached report was invalidated by a setting change. Missing results are null, not inferred zero.
 - `different_selection`: payload exists, but the current relevant time/energy cuts or ROI file do not match. Inspect captured/reported settings or perform a matching calculation.
 
-Dead time, raw pairs and photon pairs without an energy range compare time cuts only. Each subreport retains its specific acquisition subset, layout, margins, widths, population definitions and model coverage. A matching time/energy selection does not require that all reports used the same acquisition subset, threshold, phase, or diagnostic window; inspect these explicitly. The QA report recomputes the current export-eligible count independently of whether an HDF5 has actually been saved. It does not launch expensive missing analyses or alter nominal events. The strict JSON writer uses an atomic temporary file and replaces the destination only after successful serialization; NaN is not written as a numeric result. Unavailable quantities should be null. Large maps and histogram arrays can make JSON files large.
+Raw-only dead time, single-channel inspection, raw pairs and photon pairs without an energy range compare time cuts only. Spot results using the preview energy range also check the energy selection. Each subreport retains its specific acquisition subset, layout, margins, widths, population definitions and model coverage. A matching time/energy selection does not require that all reports used the same acquisition subset, threshold, phase, or diagnostic window; inspect these explicitly. The QA report recomputes the current export-eligible count independently of whether an HDF5 has actually been saved. It does not launch expensive missing analyses or alter nominal events. The strict JSON writer uses an atomic temporary file and replaces the destination only after successful serialization; NaN is not written as a numeric result. Unavailable quantities should be null. Large maps and histogram arrays can make JSON files large.
 
 A few internal report keys and in-application guide strings retain historical implementation numbering. They are format identifiers and do not imply that a user must operate the tabs in that sequence. This manual is organized by scientific task rather than development history.
 
@@ -1646,6 +1863,20 @@ Run Dead Time and Local Flux on the original raw hits. Inspect same-pixel gap di
 Refresh the final production cuts and ensure captured diagnostics describe them. Save individual QA reports when relevant, or the consolidated QA JSON after all selected analyses are complete. Check status and coverage for every subreport, including mismatches. Retain the exact-size/spatial-spectrum plot data or text/figures separately, as they are not extra consolidated subreports. Export the nominal HDF5 and verify that its event count matches the refreshed QC selection. Save input filenames, hashes, calibration file, ROI file, actual reconstruction parameters, detector and beam settings, project commit, and chosen occupancy bin definitions. Repeat the procedure separately for the other physical measurement state. Keep the nominal dataset unchanged during diagnostic sweeps, and document any deliberate new production reconstruction as a distinct version.
 
 When presenting results in a paper, report observed counts and uncertainty-relevant denominators, model assumptions, acquisition coverage, selection and thresholds rather than simply citing a software validation checkbox. For example, describe an ambiguity interval as the maximum count change allowed by the selected candidate model, not a confidence interval for the true incident photon count. Report the detected conditional occupancy at a specified integration width/phase and region, not an unqualified "single-photon probability". Do not represent the Poisson or dead-time proxies as direct measured loss fractions. If independent timing or calibration validation is unavailable, state that limitation explicitly.
+
+### 21.6 Complete 900-second object-in and object-out reports
+
+Use this procedure for the 26.5 keV six-output experiment. It assumes three verified 300 s acquisitions **per state** and the recorded 185 ns link window, 250 ns maximum span and 13–32 keV selection. Other illustrative window values earlier in the manual do not override those settings. The following diagnostic bin sizes are starting choices for comparison, not calibrated detector parameters.
+
+1. Start with one state, for example object-in. **Choose T3P files…** and select only its three files. Keep the matching `.t3p.info` and XML available. Verify the order, set a distinct dataset label and choose **Contiguous 300 s blocks**. Use **0** and **900** seconds for start/end. If using wall clock instead, span the actual three active intervals including their pauses. The expected sum of active durations is still 900 s.
+2. Set **Charge window** to **185** ns and **Maximum span** to **250** ns. Keep the production calibration and threshold fallback choice. Set **Energy min** to **13** and **Energy max** to **32** keV. Load the validated six-port 4 × 4 ROI JSON. Leave the automatically enabled localization capture on. Select the optional timing and sparse occupancy observers before reconstruction if needed for the original cross-checks. Sparse alternatives use additional memory.
+3. Click **Reconstruct photons** and then **Refresh all QC plots**. Check the actual settings, three configured durations, active offsets, clock warnings, calibration and detector image. Verify P1 and the P2/P5 spots in the correct layout. Do not apply the recommended-window action when reproducing the production reconstruction. Export the nominal HDF5 separately if required.
+4. In **Photon-Pair Timing and Resolution** choose **All acquisitions**, **Current energy selection**, the matching layout and **Exclusive signed ports + output D**. Start with i = 2, j = 5, negative extent and maximum delay both 1,000 ns, bin width 1.5625 ns, full window 20 ns (centered ±10 ns), D integration 10 s and rate block 0. **Calculate photon pairs**. Confirm 900 s selected exposure and all three filenames. Inspect counts with the independent overlay, g², both companion denominators and **Output D**. Save `in_signed_2_5.json`, the pair CSV and the D time-bin CSV. Repeat with a separate filename for a slower-rate comparison such as 10 s blocks, single acquisitions, reversed conditioning or no energy selection. Use the same choices for object-out.
+5. In **Dead Time and Local Flux**, select **All acquisitions**, **Maps + Object In spots**, the preview photon energy rule, **10** s segments and **2** padding pixels. Verify the actual model values (nominal overhead 475 ns, ToT tick 25 ns, tolerance 3.125 ns). **Calculate raw hit diagnostics**. Check full and cut exposure. Inspect **Spot stability** for each port, prioritizing P1, P2 and P5 and their padded counterparts. Verify 90 segments for exact 10 s division. Check weak leads, model exclusions and absolute rate maps. **Save report JSON…** as `in_spots.json`. Preserve the most informative CSVs and figures. Repeat for shorter or longer segments if indicated.
+6. Select P1 in **Spot stability**, click **Use peak pixel**, verify the coordinates and **Inspect pixel · preview time**. Record coverage, negative available times, predicted probabilities, waiting curves and timing warnings. Leave the optional underlying trigger rate blank without an independent value. Save a pixel JSON named with state, port and coordinates. Repeat for P2 and P5 and any competing hot neighbors. If most gaps overflow, save the current result before widening the maximum and bin width together. Model or segment edits invalidate cached results.
+7. Run the existing charge-window, ROI-size, occupancy, timing and localization checks needed for the study. Return to the desired nominal diagnostic choices and recalculate any invalidated reports. **Export consolidated QA report…** while that state is in memory. It includes only the latest cached result of each type. Keep the separate files for alternative settings and earlier pixels.
+8. Repeat steps 1–7 with only the three object-out files, its matching layout, **Maps + Object Out spots** and an `out_` prefix. In **Compare JSON** load `in_spots.json` and `out_spots.json`. Compare P1 through P6 by physical coordinates and save each required comparison. When peaks differ, inspect **both** coordinates on the current dataset with **Use A peak** and **Use B peak**. To obtain full gap distributions for both coordinates in the other state, reconstruct that state again and reuse the saved coordinates. The cross-file rate comparison itself needs no second reconstruction.
+9. Keep the external blocked-arm model separate until flux and attenuation estimates are available. Before interpreting the single-photon regime, compare inter-chip timing with an independent reference and test the relationship between measured rates and independently varied incident illumination. Look for changes in raw loading, energy, cluster size and localization at fixed coordinates. Quantify sensitivity of the P1 normalization and IFM efficiency downstream. Neither agreement of the output ratio nor a small modeled electronic loss alone establishes the absence of saturation.
 
 ---
 
@@ -1735,6 +1966,11 @@ The project is modular: core scientific code is separate from visualization, and
 | `analysis/pair_histograms.py`, `analysis/pair_timing.py` | Bounded-window counters, discrete reference, selection and acquisition reporting. |
 | `ui/pair_panel.py`, `ui/pair_plot.py` | Shared region controls, worker dispatch and cached pair plots. |
 | `data_export/pair_export.py` | Aggregate pair CSV and JSON export. |
+| `analysis/port_correlation.py`, `analysis/counting_models.py` | Signed port selection, file and block statistics, companion definitions, output ratio and Poisson calculations. |
+| `analysis/spot_stability.py`, `analysis/pixel_recovery.py` | Physical occupancy, spot and rate statistics, saved map comparison and single-channel analysis. |
+| `analysis/raw_image.py`, `ui/detector_image.py` | Physical hit map, selected active duration, reuse of matching Dead Time maps and detector image controls. |
+| `ui/loading_panel.py`, `ui/loading_plots.py`, `ui/blocked_arm_panel.py` | Cached comparisons, physical-channel views and independent flux model. |
+| `ui/diagnostic_controls.py`, `data_export/loading_export.py` | Shared report controls and tabular exports. |
 | `analysis/cluster_size_spectra.py` | Exact-size whole-detector spectra and rarity table populations. |
 | `analysis/spatial_spectra.py` | Arbitrary integer-pixel masks and local/union exact-size histograms. |
 | `analysis/timing_diagnostics.py` | Raw neighbor-pair histogram, window recommendation, optional intra-cluster timing observer and report/figure builder. |
@@ -1776,6 +2012,9 @@ Test coverage is divided by numerical responsibility rather than by the order of
 | Test module | Scope |
 | --- | --- |
 | `test_pair_timing.py` | Independent pair and tick-slot enumeration, exposure, bin and cut boundaries, raw file regression, QA and HDF5 invariance. |
+| `test_port_correlation.py` | Signed cross counts, reference flags across chunks, exposure and block edges, companion windows, output ratios and blocked-arm probabilities. |
+| `test_loading.py`, `test_loading_panel.py` | Synthetic raw files, stability, history, probabilities, exact percentiles, HDF5 invariance, Qt plots, cancellation and report comparison. |
+| `test_raw_image.py` | Different raw and representative peaks, multi-pixel clusters, failed calibration, time cuts, file alignment, exposure, map agreement, Qt controls and production invariance. |
 | `test_pair_panel.py` | Qt worker, cancellation, ROI layout, plots, cached visibility, markers and export. |
 | `test_localization.py` | Exact/near ties, repeated hits, invalid energies, inclusive selection, capture configuration, compiled multi-section identity and timing coexistence. |
 | `test_ports.py` | ROI validation, independent candidate comparison, exact/near boundary behavior and parallel wrapper aggregation. |
@@ -1787,6 +2026,8 @@ Test coverage is divided by numerical responsibility rather than by the order of
 | `test_integration.py` | Full QA snapshot, HDF5 export invariance, unknown-exposure safeguard, optional original-baseline and downstream compatibility comparison. |
 | `test_cluster_size_spectra.py` | All observed exact sizes, bin-by-bin sum, rarity, empty and refreshed selections, numerical plot rendering. |
 | `test_spatial_spectra.py` | Individual pixels, overlapping masks and union, coordinate/energy edges, empty regions and plot rendering. |
+
+For an optional high-memory check, run `PYTHONPATH=. python tests/loading_stress.py` from the project root on Linux. This generates 108 million records in three temporary 300 s files, reconstructs them, verifies a known +50 ns lag that straddles fixed 100 ns boundaries, checks 900 spot segments and 35,999,997 file-local gaps, and writes a temporary spot report. Budget roughly 1.8 GB temporary space and substantial free RAM (about 14 GiB process peak in a development run, plus temporary file storage and system overhead). The regular input and simple calibration exercise scale and boundaries. They do not simulate the synchrotron or predict throughput on actual data. This script is outside normal unit-test discovery.
 
 The integration test can also use optional external copies of the exact original root-audit project and earlier downstream analysis source. Set `IFM_BASELINE` to the extracted baseline directory (containing its `main.py` and packages) and `IFM_DOWNSTREAM` to the original downstream Python script when those files are available. These comparisons are optional because the reference projects are not part of the final source archive. Use an actual matching baseline, not a random intermediate version.
 

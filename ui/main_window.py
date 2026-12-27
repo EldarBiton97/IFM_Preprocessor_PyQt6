@@ -43,6 +43,7 @@ from ui.pnr_panel import PNRPanel
 from ui.pair_panel import PairPanel
 from ui.window_sweep_panel import WindowSweepPanel
 from ui.dead_time_panel import DeadTimePanel
+from ui.detector_image import DetectorImagePanel
 from ui.roi_size_panel import ROISizePanel
 from core.reconstruction import process_dataset
 from core.calibration import summarize_calibration_audits
@@ -277,7 +278,11 @@ class MainWindow(QMainWindow):
         self.plot_panels = {}
         for kind, title in (("energy", "Energy spectrum"), ("timeline", "Photon timeline"),
                             ("dt", "Adjacent-pixel time-walk"), ("image", "Detector image")):
-            panel = PlotPanel(kind)
+            if kind == "image":
+                self.detector_image = DetectorImagePanel(self._run_in_background, lambda: self.dead_time_panel)
+                panel = self.detector_image
+            else:
+                panel = PlotPanel(kind)
             panel.redraw = lambda panel=panel: self._draw_panel(panel) if self.qc is not None else panel.show_placeholder()
             self.plot_panels[kind] = panel
             if kind == "energy":
@@ -457,6 +462,7 @@ class MainWindow(QMainWindow):
         self.pnr_panel.set_pending_rois(rois)
         self.window_sweep_panel.set_pending_rois(rois)
         self.dead_time_panel.set_pending_rois(rois)
+        self.detector_image.set_rois(rois)
         self.roi_size_panel.set_pending_rois(rois)
         self.spatial_spectrum_panel.set_pending_rois(rois)
         for pair_panel in self.pair_panels:
@@ -472,6 +478,7 @@ class MainWindow(QMainWindow):
         self.pnr_panel.set_pending_rois(None)
         self.window_sweep_panel.set_pending_rois(None)
         self.dead_time_panel.set_pending_rois(None)
+        self.detector_image.set_rois(None)
         self.roi_size_panel.set_pending_rois(None)
         self.spatial_spectrum_panel.set_pending_rois(None)
         for pair_panel in self.pair_panels:
@@ -489,6 +496,7 @@ class MainWindow(QMainWindow):
         self.pnr_panel.set_data(None)
         self.window_sweep_panel.set_data(None)
         self.dead_time_panel.set_data(None)
+        self.detector_image.set_data(None)
         self.roi_size_panel.set_data(None)
         self.spatial_spectrum_panel.set_data(None)
         for pair_panel in self.pair_panels:
@@ -622,6 +630,7 @@ class MainWindow(QMainWindow):
         self.pnr_panel.set_data(data)
         self.window_sweep_panel.set_data(data)
         self.dead_time_panel.set_data(data)
+        self.detector_image.set_data(data)
         self.roi_size_panel.set_data(data)
         self.spatial_spectrum_panel.set_data(data)
         for pair_panel in self.pair_panels:
@@ -899,6 +908,7 @@ class MainWindow(QMainWindow):
         completed = dict(port_occupancy=self.occupancy_panel.report,
             merging=self.pnr_panel.report, charge_window=self.window_sweep_panel.report,
             dead_time=self.dead_time_panel.report, roi_size=self.roi_size_panel.report,
+            pixel_recovery=self.dead_time_panel.pixel.report,
             raw_adjacent_pairs=self.raw_pairs.report, photon_pairs=self.photon_pairs.report)
 
         def work(progress):
@@ -954,6 +964,7 @@ class MainWindow(QMainWindow):
         self.pnr_panel.set_busy(busy)
         self.window_sweep_panel.set_busy(busy)
         self.dead_time_panel.set_busy(busy)
+        self.detector_image.set_busy(busy)
         self.roi_size_panel.set_busy(busy)
         self.spatial_spectrum_panel.set_busy(busy)
         for pair_panel in self.pair_panels:

@@ -9,10 +9,17 @@ the detector data again.
 from __future__ import annotations
 
 import numpy as np
+from matplotlib.colors import LogNorm
+from matplotlib.patches import Rectangle
 from ui.plot_widget import PlotWidget
 from analysis.histograms import SENSOR_HEIGHT, SENSOR_WIDTH
 from ui.energy_spectrum import draw_exact_energy
 from analysis.timing_diagnostics import NEIGHBOR_DT_MAX_NS
+
+IMAGE_SCALE_LOG1P = "Log10(counts + 1)"
+IMAGE_SCALE_LOG = "Log"
+IMAGE_SCALE_LINEAR = "Linear"
+IMAGE_SCALES = (IMAGE_SCALE_LOG1P, IMAGE_SCALE_LOG, IMAGE_SCALE_LINEAR)
 
 
 def default_plot_styles():
@@ -43,7 +50,9 @@ class PlotPanel(PlotWidget):
         if kind != "image":
             options["show_bin_width"] = ("Append bin width to the default count label",
                                          defaults["show_bin_width"])
-        super().__init__((9, 6), parent=parent, label_options=options)
+        colorbar_scales = IMAGE_SCALES if kind == "image" else None
+        super().__init__((9, 6), parent=parent, label_options=options,
+                         colorbar_scales=colorbar_scales)
         self.figure = self.fig
         self.kind = kind
         self.show_placeholder()
@@ -57,17 +66,61 @@ class PlotPanel(PlotWidget):
         self.done()
 
     def render(self, qc: dict, data, context: dict, shown_curves: set[str], style: dict,
-               log_energy_counts: bool = False):
+               log_energy_counts: bool = False, *, raw_label=None, roi_boxes=()):
         """Render histogram arrays; display selections do not alter ``data``."""
         axis = self.axes(1, 1)[0]
         if self.kind == "image":
-            image = axis.imshow(
-                np.log10(qc["hit_map"].T + 1.0),
-                origin="lower", extent=[0, SENSOR_WIDTH, 0, SENSOR_HEIGHT],
-                cmap="viridis", aspect="equal",
-            )
+            counts = np.asarray(qc["hit_map"], dtype=float).T
+            scale = self.settings.get("color_scale", IMAGE_SCALE_LOG1P)
+            if scale == IMAGE_SCALE_LOG1P:
+                image = axis.imshow(
+                    np.log10(counts + 1.0),
+                    origin="lower", extent=[0, SENSOR_WIDTH, 0, SENSOR_HEIGHT],
+                    cmap="viridis", aspect="equal",
+                )
+                colorbar_label = style.get("colorbar_label", r"$\log_{10}(\mathrm{counts}+1)$")
+            elif scale == IMAGE_SCALE_LOG:
+                positive = counts[counts > 0]
+                if positive.size:
+                    vmin = float(positive.min())
+                    vmax = float(positive.max())
+                    if vmax <= vmin:
+                        vmax = vmin * 10.0
+                    norm = LogNorm(vmin=vmin, vmax=vmax)
+                else:
+                    norm = LogNorm(vmin=1.0, vmax=10.0)
+                image = axis.imshow(
+                    np.ma.masked_less_equal(counts, 0),
+                    origin="lower", extent=[0, SENSOR_WIDTH, 0, SENSOR_HEIGHT],
+                    cmap="viridis", aspect="equal", norm=norm,
+                )
+                if not positive.size:
+                    axis.text(
+                        0.5, 0.5, "No positive values for log scale" if raw_label else "No positive counts for log scale",
+                        ha="center", va="center", fontsize=12, color="#64748b",
+                        transform=axis.transAxes,
+                    )
+                colorbar_label = "Counts"
+            elif scale == IMAGE_SCALE_LINEAR:
+                image = axis.imshow(
+                    counts,
+                    origin="lower", extent=[0, SENSOR_WIDTH, 0, SENSOR_HEIGHT],
+                    cmap="viridis", aspect="equal",
+                )
+                colorbar_label = "Counts"
+            else:
+                raise ValueError(f"Unknown detector image scale: {scale}")
             colorbar = self.fig.colorbar(image, ax=axis, fraction=0.046, pad=0.04)
-            colorbar.set_label(style.get("colorbar_label", ""))
+            colorbar.set_label(raw_label or colorbar_label)
+            # Main image coordinates are pixel edges (other ROI maps center on integers).
+            for port, bounds in enumerate(roi_boxes, 1):
+                if bounds is None:
+                    continue
+                x0, x1, y0, y1 = bounds
+                color = f"C{port-1}"
+                axis.add_patch(Rectangle((x0, y0), x1-x0, y1-y0, fill=False, edgecolor=color, lw=2))
+                axis.annotate(f"P{port}", ((x0+x1)/2, y1), xytext=(0, 5),
+                              textcoords="offset points", ha="center", color=color, fontsize=9)
 
         elif self.kind == "timeline":
             edges = qc["timeline_edges_s"]
@@ -103,7 +156,7 @@ class PlotPanel(PlotWidget):
         if self.kind != "image":
             axis.grid(True, alpha=0.25)
         title = style["title"]
-        if title.strip() and self.settings["show_energy_range"]:
+        if not raw_label and title.strip() and self.settings["show_energy_range"]:
             title += (f" ({context['energy_min_keV']:g}–"
                       f"{context['energy_max_keV']:g} keV)")
         ylabel = style["ylabel"]

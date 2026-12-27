@@ -10,6 +10,7 @@ from analysis.histograms import (SENSOR_WIDTH as WIDTH, SENSOR_HEIGHT as HEIGHT,
                                  photon_energy_mask, selected_bounds, validate_energy_bounds)
 from analysis.pair_histograms import (CATEGORIES, C, D, F, TICK_NS, PairCounter,
                                       raw_pixel_lookup, rate_products, tick_exposure)
+from analysis.port_correlation import CrossPorts, PortBins, OUTPUTS, describe_cross
 from analysis.port_diagnostics import SETS, membership_map
 from analysis.spatial_spectra import CHUNK, MAX_REGIONS, Region, union_region
 from analysis.timing_diagnostics import APP_VERSION, NEIGHBOR_DT_MAX_NS
@@ -221,19 +222,34 @@ def _series(name, counts, ties, edges, expected, reason=None):
                 expected=expected, observed_over_expected=ratio)
 
 
-def pair_report(data, cfg, regions=(DETECTOR,), rois=None, progress=None, cancelled=None):
+def pair_report(data, cfg, regions=(DETECTOR,), rois=None, progress=None, cancelled=None,
+                cross: CrossPorts | None = None):
     """Accumulate raw comparison regions or photon categories in a single union."""
     edges = cfg.edges()
     raw = cfg.population == "raw"
+    if cross:
+        edges = cross.edges(cfg)
+        chosen = (cross.reference, cross.comparison)
+        if rois is None or any(rois.sets[cfg.layout][p-1] is None for p in chosen):
+            raise ValueError("Load an ROI file defining both chosen ports.")
+        regions = tuple(Region(f"P{p}", (rois.sets[cfg.layout][p-1],)) for p in chosen)
     if not 1 <= len(regions) <= MAX_REGIONS or len({r.name for r in regions}) != len(regions):
         raise ValueError(f"Choose 1–{MAX_REGIONS} uniquely named regions.")
-    if not raw and len(regions) > 1:
+    if not raw and not cross and len(regions) > 1:
         regions = (union_region(" ∪ ".join(r.name for r in regions), regions),)
     masks = np.zeros(WIDTH * HEIGHT, np.uint32)
     for r, region in enumerate(regions):
         masks[region.mask().ravel()] |= 1 << r
     ports, unavailable = _layout(rois, cfg.layout)
     names = [r.name for r in regions] if raw else CATEGORIES
+    if cross:
+        names = [f"P{cross.reference} → P{cross.comparison}"]
+        unavailable = {}
+        have_outputs = all(rois.sets[cfg.layout][p-1] is not None for p in OUTPUTS)
+        # Include all defined ports for the independent output-ratio check.
+        selection_masks = ports
+    else:
+        selection_masks = masks
     hist = np.zeros((len(names), len(edges) - 1), np.int64)
     ties = np.zeros(len(names), np.int64)
     expected = np.zeros_like(hist, dtype=float)
@@ -275,7 +291,12 @@ def pair_report(data, cfg, regions=(DETECTOR,), rois=None, progress=None, cancel
         duration = audit["configured_duration_s"]
         outside = False
         counts = np.zeros(WIDTH * HEIGHT, np.int64)
-        counter = PairCounter(edges, ports, masks, raw, cfg.boundary == "either", hist, ties)
+        options = {}
+        if cross:
+            bins = PortBins(cross, audit, cfg.start_s)
+            options = dict(reference=cross.reference, window=cross.window_ns,
+                           origin=origin or 0., gate_start=bins.origin)
+        counter = PairCounter(edges, ports, masks, raw, cfg.boundary == "either", hist, ties, **options)
         for start in range(0, len(times), CHUNK):
             check()
             stop = min(start + CHUNK, len(times))
@@ -284,7 +305,12 @@ def pair_report(data, cfg, regions=(DETECTOR,), rois=None, progress=None, cancel
                 pixels = lookup[raw_ids[start:stop]]
             else:
                 sl = slice(span.start + start, span.start + stop)
-                t, pixels = _photon_chunk(data, sl, cfg, masks, audit)
+                t, pixels = _photon_chunk(data, sl, cfg, selection_masks, audit)
+            if cross:
+                labels = ports[pixels]
+                bins.feed(t, labels)
+                keep = (labels == cross.reference) | (labels == cross.comparison)
+                t, pixels = t[keep], pixels[keep]
             # A wall-clock tail excluded by the photon selection cannot
             # invalidate the rates for the selected photon population.
             if len(t) and duration is not None and origin is not None:
@@ -296,7 +322,10 @@ def pair_report(data, cfg, regions=(DETECTOR,), rois=None, progress=None, cancel
             del t, pixels
         _population_counts(counts, masks, regions, ports, raw, audit, outside)
         exposure = audit["selected_exposure_s"]
-        if not raw and exposure and not audit["rate_unavailable_reason"]:
+        if cross:
+            audit["selected_by_port"] = {str(p):audit["selected_by_port"][str(p)] for p in chosen}
+            expected[0] += bins.finish(audit, edges, counter, have_outputs)
+        elif not raw and exposure and not audit["rate_unavailable_reason"]:
             products = rate_products(counts, ports, exposure)
             audit["ordered_rate_products_hz2"] = {
                 name: float(products[k]) for k, name in enumerate(names) if k not in unavailable
@@ -317,6 +346,8 @@ def pair_report(data, cfg, regions=(DETECTOR,), rois=None, progress=None, cancel
         warnings.append("Complete positive exposure unavailable. Pooled rates and Poisson comparison unavailable.")
     for a in acquisitions:
         warnings.extend(f"{a['filename']} · {msg}" for msg in a["timing_warnings"])
+        if a.get("output_bins_warning"):
+            warnings.append(f"{a['filename']} · {a['output_bins_warning']}")
         if a["rate_unavailable_reason"]:
             warnings.append(f"{a['filename']} · {a['rate_unavailable_reason']}")
     series = []
@@ -329,7 +360,7 @@ def pair_report(data, cfg, regions=(DETECTOR,), rois=None, progress=None, cancel
     for region in regions:
         n = sum(a["regions"][region.name]["count"] for a in acquisitions)
         populations.append(dict(**asdict(region), count=n, rate_hz=n / pooled if pooled else None))
-    return dict(
+    report = dict(
         schema="ifm.raw_adjacent_pairs" if raw else "ifm.photon_pairs", schema_version=1,
         software_version=APP_VERSION, settings=asdict(cfg), population=POPULATIONS[cfg.population],
         input_files=[str(data.t3p_files[i]) for i in ids], timeline_mode=data.timeline_mode,
@@ -355,3 +386,7 @@ def pair_report(data, cfg, regions=(DETECTOR,), rois=None, progress=None, cancel
             model="Per-file observed ordered pixel-rate products × tick exposure, summed over files. "
                   "Slots from selected gate start, partial final slot, half weight for ties. "
                   "G_obs = measured / expected where expected > 0."))
+    if cross:
+        report["settings"]["cross"] = asdict(cross)
+        describe_cross(report, cross, have_outputs)
+    return report
